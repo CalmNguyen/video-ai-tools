@@ -72,9 +72,11 @@ except ImportError:  # handled with a friendly message at runtime
     types = None
 
 
+from gemini_full_video_editor.api_keys import KeyPicker, is_quota_error, next_fallback, note_for  # noqa: E402
 from gemini_full_video_editor.gemini_audio import transcribe_media  # noqa: E402
 from gemini_full_video_editor.gemini_client import GeminiJsonClient  # noqa: E402
 from gemini_full_video_editor.srt_utils import write_srt as write_generated_srt  # noqa: E402
+from gemini_full_video_editor.upload_dialog import items_from_short_plans, open_upload_dialog  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SETTINGS_PATH = SCRIPT_DIR / "gemini_video_short_cutter.settings.json"
@@ -400,38 +402,58 @@ class GeminiShortClient:
 
     def _generate_json(self, prompt: str, label: str) -> Any:
         last_error: Exception | None = None
-        # Mỗi worker có client riêng để các request đồng thời không dùng chung
-        # connection state của SDK. Client được tái sử dụng cho các lần retry.
-        with genai.Client(api_key=self.api_key) as client:
-            for attempt in range(1, len(RETRY_DELAYS) + 2):
-                if self.cancel_event and self.cancel_event.is_set():
-                    raise InterruptedError("Đã dừng theo yêu cầu.")
-                try:
-                    self.logger(f"Gemini [{label}] - lần gọi {attempt}...")
-                    response = client.models.generate_content(
-                        model=self.model,
-                        contents=prompt,
-                        config=types.GenerateContentConfig(
-                            response_mime_type="application/json",
-                            max_output_tokens=8192,
-                        ),
-                    )
-                    return extract_json(response_text(response))
-                except InterruptedError:
+        tried_keys = {self.api_key}
+        while True:
+            # Mỗi worker có client riêng để các request đồng thời không dùng chung
+            # connection state của SDK. Client được tái sử dụng cho các lần retry.
+            with genai.Client(api_key=self.api_key) as client:
+                result, last_error = self._attempts(client, prompt, label)
+            if last_error is None:
+                return result
+            # Hết quota: tự chuyển sang key dự phòng trong danh sách key Gemini.
+            new_key = next_fallback("gemini", tried_keys) if is_quota_error(last_error) else None
+            if not new_key:
+                raise last_error
+            tried_keys.add(new_key)
+            self.logger(
+                f"Key {note_for('gemini', self.api_key)} hết quota → chuyển sang key {note_for('gemini', new_key)}"
+            )
+            self.api_key = new_key
+
+    def _attempts(self, client: Any, prompt: str, label: str) -> tuple[Any, Exception | None]:
+        """Returns (result, None), or (None, quota error) so the caller can switch key."""
+        last_error: Exception | None = None
+        for attempt in range(1, len(RETRY_DELAYS) + 2):
+            if self.cancel_event and self.cancel_event.is_set():
+                raise InterruptedError("Đã dừng theo yêu cầu.")
+            try:
+                self.logger(f"Gemini [{label}] - lần gọi {attempt}...")
+                response = client.models.generate_content(
+                    model=self.model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        max_output_tokens=8192,
+                    ),
+                )
+                return extract_json(response_text(response)), None
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                last_error = exc
+                if is_quota_error(exc) and next_fallback("gemini", {self.api_key}):
+                    return None, exc
+                can_retry = attempt <= len(RETRY_DELAYS)
+                retry = retryable_gemini_error(exc) or "JSON" in str(exc)
+                if not can_retry or not retry:
                     raise
-                except Exception as exc:
-                    last_error = exc
-                    can_retry = attempt <= len(RETRY_DELAYS)
-                    retry = retryable_gemini_error(exc) or "JSON" in str(exc)
-                    if not can_retry or not retry:
-                        raise
-                    delay = RETRY_DELAYS[attempt - 1]
-                    self.logger(f"Gemini lỗi: {exc}. Thử lại sau {delay} giây...")
-                    if self.cancel_event:
-                        if self.cancel_event.wait(delay):
-                            raise InterruptedError("Đã dừng theo yêu cầu.")
-                    else:
-                        time.sleep(delay)
+                delay = RETRY_DELAYS[attempt - 1]
+                self.logger(f"Gemini lỗi: {exc}. Thử lại sau {delay} giây...")
+                if self.cancel_event:
+                    if self.cancel_event.wait(delay):
+                        raise InterruptedError("Đã dừng theo yêu cầu.")
+                else:
+                    time.sleep(delay)
         raise RuntimeError(str(last_error) if last_error else "Gemini request failed")
 
     def find_candidates(
@@ -822,9 +844,7 @@ class ShortCutterApp:
         srt_box.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 8))
         srt_box.columnconfigure(1, weight=1)
         ttk.Label(srt_box, text="API Key A").grid(row=0, column=0, sticky="w", padx=(0, 8))
-        ttk.Entry(srt_box, textvariable=self.srt_api_key_var, show="*").grid(
-            row=0, column=1, sticky="ew"
-        )
+        KeyPicker(srt_box, self.srt_api_key_var).grid(row=0, column=1, sticky="ew")
         ttk.Checkbutton(srt_box, text="Lưu key trên máy", variable=self.remember_key_var).grid(
             row=0, column=2, padx=(8, 0)
         )
@@ -844,7 +864,7 @@ class ShortCutterApp:
         api.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0, 8))
         api.columnconfigure(1, weight=1)
         ttk.Label(api, text="API Key B").grid(row=0, column=0, sticky="w", padx=(0, 8))
-        ttk.Entry(api, textvariable=self.api_key_var, show="*").grid(row=0, column=1, sticky="ew")
+        KeyPicker(api, self.api_key_var).grid(row=0, column=1, sticky="ew")
         ttk.Label(api, text="Model B").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=(7, 0))
         ttk.Combobox(
             api, textvariable=self.model_var, values=DEFAULT_MODELS, state="normal"
@@ -934,6 +954,9 @@ class ShortCutterApp:
         )
         self.stop_button.pack(side="left", padx=(8, 0))
         ttk.Button(actions, text="Mở thư mục output", command=self._open_output).pack(
+            side="left", padx=(8, 0)
+        )
+        ttk.Button(actions, text="Upload YouTube...", command=self._upload).pack(
             side="left", padx=(8, 0)
         )
         ttk.Label(actions, textvariable=self.status_var).pack(side="right")
@@ -1371,6 +1394,16 @@ class ShortCutterApp:
     def _set_idle(self) -> None:
         self.start_button.configure(state="normal")
         self.stop_button.configure(state="disabled")
+
+    def _upload(self) -> None:
+        start = self.last_output_var.get().strip() or self.output_dir_var.get().strip()
+        folder = filedialog.askdirectory(
+            parent=self.root,
+            title="Chọn thư mục kết quả (một lần chạy shorts_..., hoặc thư mục output chứa nhiều lần chạy)",
+            initialdir=start or None,
+        )
+        if folder:
+            open_upload_dialog(self.root, items_from_short_plans(Path(folder)), "Cắt Short")
 
     def _open_output(self) -> None:
         raw_path = self.last_output_var.get().strip() or self.output_dir_var.get().strip()

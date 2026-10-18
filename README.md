@@ -8,8 +8,148 @@ Chạy một file duy nhất rồi chọn tool trong cửa sổ launcher:
 python main.py
 ```
 
+Góc phải launcher có ô `Ngôn ngữ / Language`: chọn **English** để toàn bộ giao diện các tool
+(nút, nhãn, thông báo, trạng thái) chuyển sang tiếng Anh, chọn lại **Tiếng Việt** để về như cũ.
+Lựa chọn được lưu trong `videoai_ui.settings.json` và áp dụng cho tool mở sau đó (tool đang mở
+giữ ngôn ngữ cũ tới khi mở lại). Có thể ép ngôn ngữ bằng biến môi trường `VIDEOAI_LANG=en` / `vi`.
+Bản dịch nằm trong `gemini_full_video_editor/i18n_en.py`; thêm câu mới thì thêm một dòng vào đó.
+
 Launcher có: Cắt Short từ video dài, Full Video Editor, Tự lên kịch bản + TTS +
-dựng video, Sửa SRT bằng Gemini, Thêm giọng từ SRT vào video, Cắt khoảng lặng MP3 + MP4, và Tải video. Mỗi tool mở trong một cửa sổ riêng.
+dựng video, Sửa SRT bằng Gemini, Video → SRT + Title/Desc (+ nhạc nền hàng loạt), Ghép nhiều
+video thành video dài, Video dài → Short viết lại kịch bản, Thêm giọng từ SRT vào video, Cắt khoảng lặng MP3 + MP4, và Tải video.
+Mỗi tool mở trong một cửa sổ riêng.
+
+## Nhiều Gemini API key (Free / Paid) + tự chuyển khi hết quota
+
+Ô Gemini API key ở mọi tool (Video → SRT, Ghép video dài, Video dài → Short, Sửa SRT, Full
+Video Editor, Cắt Short, Tự lên kịch bản + TTS) là danh sách chọn dùng chung. Bấm
+`Quản lý key...` để thêm key + ghi chú (ví dụ `Free`, `Paid`), sửa, xóa, đổi thứ tự. Key đã
+nhập ở các tool trước đây được tự đưa vào danh sách với ghi chú `Key đã nhập trước đây` (đổi
+ghi chú cho dễ nhận). Key lưu trong `api_keys.json` (đã gitignore).
+
+Tự chuyển key: khi key đang dùng báo hết quota / quá giới hạn (lỗi 429, RESOURCE_EXHAUSTED),
+tool tự chuyển sang key kế tiếp có tick `Tự chuyển sang key này khi key đang dùng hết quota`,
+theo thứ tự trong danh sách, rồi chạy tiếp; trạng thái ghi rõ `Key Free (…1111) hết quota →
+chuyển sang key Paid (…2222)`. Nên để key Free lên trên, Paid xuống dưới. Bỏ tick ở key nào
+không muốn bị dùng tự động (ví dụ key paid chỉ muốn dùng khi tự chọn).
+
+## Upload YouTube hàng loạt (YouTube Data API v3)
+
+Có nút `Upload YouTube...` trong: Video → SRT + Title/Desc, Ghép nhiều video thành video dài,
+Video dài → Short viết lại kịch bản, và Cắt Short từ video dài. Bấm nút sẽ mở cửa sổ duyệt
+trước khi up: danh sách video (title/description/tags lấy sẵn từ kết quả Gemini), tick chọn,
+sửa từng video, rồi xác nhận lần cuối mới upload.
+
+Cài một lần:
+
+```powershell
+python -m pip install -U google-api-python-client google-auth-oauthlib google-auth-httplib2
+```
+
+Tạo OAuth client (miễn phí, làm một lần):
+
+1. Vào https://console.cloud.google.com → tạo project → `APIs & Services` → `Library` → bật
+   **YouTube Data API v3**.
+2. `OAuth consent screen`: chọn External, điền tên app + email, thêm Gmail của kênh vào
+   **Test users**.
+3. `Credentials` → `Create credentials` → `OAuth client ID` → loại **Desktop app** → tải JSON.
+4. Trong cửa sổ upload: `Chọn...` file JSON đó → `Thêm tài khoản...` → trình duyệt mở ra,
+   chọn đúng kênh và cho phép → nhập ghi chú (ví dụ `Kênh 1 - hướng dẫn TTS`).
+
+Nhiều kênh: bấm `Thêm tài khoản...` cho từng kênh (mỗi kênh đăng nhập một lần). Sau đó chỉ cần
+chọn kênh trong ô `Tài khoản` (hiện `Tên kênh — ghi chú`), không phải đăng nhập lại; tool nhớ
+kênh dùng lần trước. `Ghi chú...` để sửa ghi chú, `Xóa` để bỏ kênh. Token mỗi kênh nằm trong
+`youtube_tokens/`, danh sách trong `youtube_accounts.json` (đều đã gitignore). Mỗi tài khoản nhớ
+file OAuth JSON đã dùng khi thêm, nên có thể dùng project Google Cloud riêng cho từng kênh để
+mỗi kênh có quota ~6 video/ngày riêng.
+
+Trong cửa sổ upload:
+
+- `Chế độ` mặc định **Riêng tư (private)**; có Không công khai / Công khai, danh mục, playlist,
+  `Dành cho trẻ em`, `Báo cho người đăng ký` (mặc định tắt), ngôn ngữ, và `Lên lịch công khai`
+  (`YYYY-MM-DD HH:MM`, video để private rồi tự công khai đúng giờ).
+- Click ô `Up` (hoặc phím Space) để tick/bỏ tick. Chọn một dòng để sửa title (đếm ký tự, tối
+  đa 100), description, tags (cách nhau dấu phẩy), thumbnail, hoặc đổi file video.
+- Ảnh cùng tên video (`.jpg`/`.png`, hoặc `_thumbnail.jpg`) tự dùng làm thumbnail. Thumbnail
+  riêng cần kênh đã xác minh số điện thoại.
+- Video đã up được ghi vào `youtube_upload.history.json`; mở lại sẽ tự bỏ tick để không up trùng.
+  Double-click dòng đã up để mở trang sửa video trên YouTube Studio.
+- Upload chạy lần lượt, có resume và tự thử lại khi mạng/YouTube lỗi tạm thời.
+
+Quota: project mới có 10.000 đơn vị/ngày, mỗi video tốn ~1.600 → khoảng **6 video/ngày**. Hết
+quota thì tool dừng và báo; muốn nhiều hơn phải xin tăng quota trong Google Cloud.
+
+## Video → SRT + Title/Desc/Thumbnail + nhạc nền hàng loạt
+
+Mở từ launcher hoặc chạy `python gemini_video_meta.py`.
+
+- `Lấy SRT`, `Tạo title/desc/thumbnail`, `Xếp queue: SRT + Title/Desc` như trước.
+- Khung `Nhạc nền hàng loạt` (chỉ cần FFmpeg, không cần API key):
+  1. `Chọn file...` một bài nhạc, hoặc `Chọn thư mục...` chứa nhiều bài: các bài được dùng lần
+     lượt cho từng video (video 1 bài 1, video 2 bài 2...). Nhạc ngắn hơn video thì tự lặp lại.
+  2. Chỉnh `Nhạc %` (mặc định 15), `Âm gốc %`, `Hạ nhạc khi có tiếng nói`, fade in/out.
+  3. Bấm `Gắn nhạc nền` (không chọn dòng nào = tất cả video), hoặc tick
+     `Gắn nhạc luôn khi Xếp queue` để queue chạy SRT → Title/Desc → nhạc nền cho từng video.
+- Kết quả: `<tên video>_music.mp4` trong `Thư mục lưu` (trống = cạnh video). Hình được copy
+  nguyên, không encode lại nên rất nhanh. Video đã có file `_music.mp4` thì bỏ qua, trừ khi tick
+  `Ghi đè video đã gắn nhạc`. Double-click một dòng để mở video đã gắn nhạc.
+
+## Ghép nhiều video thành video dài (chia nhóm → kịch bản → TTS)
+
+Có một đống video short lẫn nhiều chủ đề: Gemini tự chia nhóm theo chủ đề, mỗi nhóm viết
+một kịch bản và dựng thành một video dài có lời dẫn mới. Mở từ launcher hoặc chạy
+`python gemini_long_video.py`. Cần `pip install -U google-genai requests cryptography` và FFmpeg.
+
+1. `Thêm video...` chọn các video ngắn. SRT cùng tên được tìm cạnh video, trong
+   `Thư mục SRT`, hoặc trong thư mục lưu của tool Video → SRT. Video thiếu SRT thì Gemini tự lấy
+   (tắt được).
+2. **`1. Gemini chia nhóm`**: Gemini đọc SRT của tất cả video và gom theo chủ đề, mỗi nhóm
+   đủ footage cho khoảng `Mỗi video dài (phút)`. `Số nhóm`: 0 = Gemini tự quyết, hoặc nhập số
+   nhóm muốn có. Ô `Prompt chia nhóm` để nói cách gom (theo sản phẩm, series, cảm xúc...).
+   Video không hợp nhóm nào được cho vào nhóm `Khác`.
+   - Xem/sửa nhóm ở bảng bên phải: chọn nhóm, sửa `Tên nhóm`, `Chủ đề`, `Video` (vd `V1, V4, V7`)
+     rồi `Lưu nhóm`. `Nhóm mới từ video đang chọn` để tự tạo nhóm, `Xóa nhóm` để bỏ.
+   - Không muốn chia nhóm: bỏ qua bước 1, bước 2 sẽ gom tất cả video thành một video dài.
+3. **`2. Viết kịch bản`**: mỗi nhóm một prompt riêng (kèm chủ đề của nhóm + `Prompt viết kịch
+   bản`). Mỗi đoạn kịch bản là một khúc của một video nguồn (`start`/`end` theo giây) + lời dẫn
+   mới; `keep_original: true` = giữ tiếng gốc (câu đinh, phản ứng, demo). Chọn nhóm để xem/sửa
+   kịch bản JSON; cột `Ước tính` là độ dài sau khi cắt lặng.
+4. Chọn giọng TTS For Free (ô `Giọng` thả xuống có các giọng đã dùng ở mọi tool, hoặc dán
+   voice/token mới), khung xuất (Ngang 16:9 1920x1080 hoặc Dọc 9:16), cách đặt video khác khung
+   (nền mờ / phóng to cắt), `Âm gốc dưới lời dẫn %` (mặc định 0 = tắt tiếng gốc), nhạc nền.
+5. **`3. Tạo giọng + dựng video`**: với từng nhóm, TTS For Free đọc từng câu đúng vị trí; các
+   khúc được cắt, đưa về cùng khung, nối lại, ghép giọng; `Cắt khoảng lặng thừa` rút các chỗ
+   ngừng dài (mặc định giữ 300ms, đoạn `keep_original` không bị cắt).
+
+Bước 2 và 3 chạy cho các nhóm đang chọn (không chọn = tất cả). `Chạy hết 3 bước` làm liền một
+mạch. Danh sách video, nhóm và kịch bản được nhớ khi đóng/mở lại tool.
+
+Kết quả trong `Thư mục xuất` (trống = thư mục của video đầu tiên), mỗi nhóm:
+`<tiền tố>_01_<tên nhóm>.mp4`, `.srt` (phụ đề lời dẫn đã khớp sau khi cắt lặng) và nếu tick
+`Tạo title/desc/thumbnail` thì thêm `_meta.txt/.json` (cũng hiện ở tab Title / Description /
+Thumbnail). Thư mục `..._work/` giữ kịch bản, giọng và các khúc đã cắt: dựng lại mà kịch
+bản/giọng không đổi thì không tốn thêm credit TTS và không cắt lại các khúc đã có.
+
+## Video dài → Short viết lại kịch bản (TTS + cắt khoảng lặng)
+
+Khác tool `Cắt Short từ video dài` (chỉ cắt nguyên đoạn): tool này viết lại lời cho từng short,
+đọc bằng giọng TTS For Free mới, dựng dọc 9:16 và cắt khoảng lặng thừa. Mở từ launcher hoặc
+chạy `python gemini_long_to_short.py`. Cài đặt và giao diện giống tool ghép video dài.
+
+1. `Thêm video...` chọn video dài (một hoặc nhiều). SRT tìm/lấy giống tool ghép video dài.
+2. **`1. Gemini tìm ý tưởng short`**: Gemini đọc SRT, đề xuất các short tự đứng được (mẹo, lỗi
+   sai, sự thật bất ngờ, trước/sau...), mỗi short có tên, góc hook và **đoạn nguồn**.
+   `Mỗi short (giây)` mặc định 45; `Số short` 0 = Gemini tự quyết. Ô `Prompt tìm ý tưởng`
+   để nói kiểu short muốn có.
+   - Chọn một short để sửa tên, góc hook (`Chủ đề`) và `Đoạn nguồn`, ví dụ
+     `V1 120-185; V1 2:00-2:30` (giây hoặc phút:giây; chỉ `V2` = cả video), rồi `Lưu nhóm`.
+   - `Short mới từ video đang chọn` để tự thêm short.
+3. **`2. Viết kịch bản`**: mỗi short một prompt riêng, chỉ đọc lời thoại quanh đoạn nguồn:
+   câu đầu là hook (dưới 2 giây), câu ngắn nhịp nhanh, chốt + CTA một câu; hình đổi mỗi 2-8 giây.
+4. **`3. Tạo giọng + dựng video`**: giống tool ghép video dài, mặc định khung dọc 1080x1920
+   (video ngang được đặt giữa nền mờ, hoặc chọn `Phóng to lấp đầy, cắt bớt`).
+
+Kết quả mỗi short: `<tiền tố>_01_<tên short>.mp4`, `.srt`, `_meta.txt/.json` trong thư mục xuất.
 
 ## Thêm giọng từ SRT vào video (TTS For Free)
 

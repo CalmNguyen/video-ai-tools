@@ -14,6 +14,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from gemini_full_video_editor import i18n
+
 
 ROOT = Path(__file__).resolve().parent
 
@@ -40,8 +42,18 @@ TOOLS = (
     ),
     (
         "Video → SRT + Title/Desc/Thumbnail",
-        "Tải nhiều video, Gemini lấy SRT rồi viết title, description, prompt thumbnail (chọn model riêng).",
+        "Tải nhiều video, Gemini lấy SRT rồi viết title, description, prompt thumbnail; gắn nhạc nền hàng loạt.",
         ROOT / "gemini_video_meta.py",
+    ),
+    (
+        "Ghép nhiều video thành video dài",
+        "Từ SRT của nhiều short: Gemini viết kịch bản dài, TTS For Free đọc giọng mới, dựng 1 video và cắt khoảng lặng.",
+        ROOT / "gemini_long_video.py",
+    ),
+    (
+        "Video dài → Short viết lại kịch bản",
+        "Gemini tìm ý tưởng short trong video dài, viết lại lời, TTS For Free đọc, dựng dọc 9:16 và cắt khoảng lặng.",
+        ROOT / "gemini_long_to_short.py",
     ),
     (
         "Thêm giọng từ SRT vào video",
@@ -64,13 +76,29 @@ TOOLS = (
 class LauncherApp:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("VideoAI Tools")
         self.root.resizable(False, False)
         self.status_var = tk.StringVar(value="Chọn một tool để mở.")
+        self.language_var = tk.StringVar(value=i18n.LANGUAGES[i18n.current_language()])
+        self.main: ttk.Frame | None = None
+        self._build()
 
-        main = ttk.Frame(root, padding=16)
+    def _build(self) -> None:
+        """(Re)build the window, so switching language applies right away."""
+        if self.main is not None:
+            self.main.destroy()
+        self.root.title("VideoAI Tools")
+        root = self.root
+        main = self.main = ttk.Frame(root, padding=16)
         main.pack(fill="both", expand=True)
-        ttk.Label(main, text="VideoAI", font=("Segoe UI", 16, "bold")).pack(anchor="w")
+        header = ttk.Frame(main)
+        header.pack(fill="x")
+        ttk.Label(header, text="VideoAI", font=("Segoe UI", 16, "bold")).pack(side="left")
+        language = ttk.Combobox(
+            header, textvariable=self.language_var, values=list(i18n.LANGUAGES.values()), state="readonly", width=12
+        )
+        language.pack(side="right")
+        language.bind("<<ComboboxSelected>>", lambda _e: self._change_language())
+        ttk.Label(header, text="Ngôn ngữ / Language").pack(side="right", padx=(0, 6))
         ttk.Label(
             main, text="Mỗi tool mở trong một cửa sổ riêng; có thể mở nhiều tool cùng lúc."
         ).pack(anchor="w", pady=(0, 12))
@@ -90,6 +118,15 @@ class LauncherApp:
 
         ttk.Separator(main).pack(fill="x", pady=(12, 8))
         ttk.Label(main, textvariable=self.status_var).pack(anchor="w")
+
+    def _change_language(self) -> None:
+        label = self.language_var.get()
+        code = next((key for key, text in i18n.LANGUAGES.items() if text == label), i18n.LANG_VI)
+        if code != i18n.current_language():
+            # Saved for every tool; tools already open keep their language until reopened.
+            i18n.set_language(code)
+            self._build()
+            self.status_var.set("Chọn một tool để mở.")
 
     def _launch(self, script: Path, title: str) -> None:
         if not script.is_file():

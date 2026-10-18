@@ -45,6 +45,8 @@ from typing import Any, Callable, Sequence
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
+from gemini_full_video_editor.api_keys import KeyPicker
+
 
 def _load_stdlib_copy_before_local_modules() -> None:
     """Prevent a neighboring copy.py file from shadowing Python's stdlib copy."""
@@ -2437,15 +2439,11 @@ class GeminiTtsForFreeApp:
         ttk.Label(credentials, text="Gemini Story API Key (free project)").grid(
             row=0, column=0, sticky="w", padx=(0, 8), pady=2
         )
-        ttk.Entry(credentials, textvariable=self.story_api_key_var, show="*").grid(
-            row=0, column=1, sticky="ew", pady=2
-        )
+        KeyPicker(credentials, self.story_api_key_var).grid(row=0, column=1, sticky="ew", pady=2)
         ttk.Label(credentials, text="Gemini Image API Key (paid project)").grid(
             row=1, column=0, sticky="w", padx=(0, 8), pady=2
         )
-        ttk.Entry(credentials, textvariable=self.image_gemini_api_key_var, show="*").grid(
-            row=1, column=1, sticky="ew", pady=2
-        )
+        KeyPicker(credentials, self.image_gemini_api_key_var).grid(row=1, column=1, sticky="ew", pady=2)
         ttk.Label(credentials, text="fal.ai API Key (FAL_API_KEY)").grid(
             row=2, column=0, sticky="w", padx=(0, 8), pady=2
         )

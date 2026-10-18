@@ -66,3 +66,13 @@ voiceover_work/
 *_trimmed.mp4
 *_trimmed_9x16.mp4
 *_trimmed.mp3
+*_music.mp4
+*_work/
+
+# YouTube login token (keeps access to your channel)
+youtube_token.json
+client_secret*.json
+youtube_tokens/
+youtube_accounts.json
+api_keys.json
+api_keys.json.tmp

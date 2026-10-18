@@ -43,6 +43,8 @@ except ImportError:  # Reported with a friendly error when a client is created.
     types = None
 
 
+from .api_keys import is_quota_error, next_fallback, note_for  # noqa: E402
+
 RETRY_DELAYS = (5, 15, 30)
 
 
@@ -119,7 +121,8 @@ class GeminiJsonClient:
         cancel_event: threading.Event,
     ):
         ensure_google_genai()
-        self.client = genai.Client(api_key=api_key.strip())
+        self.api_key = api_key.strip()
+        self.client = genai.Client(api_key=self.api_key)
         self.model = model.strip()
         self.logger = logger
         self.cancel_event = cancel_event
@@ -132,7 +135,10 @@ class GeminiJsonClient:
     ) -> Any:
         """prompt is either plain text or a contents list (e.g. [audio_part, text])."""
         last_error: Exception | None = None
-        for attempt in range(1, len(RETRY_DELAYS) + 2):
+        tried_keys = {self.api_key}
+        attempt = 0
+        while attempt < len(RETRY_DELAYS) + 1:
+            attempt += 1
             if self.cancel_event.is_set():
                 raise InterruptedError("Stopped by user.")
             try:
@@ -150,6 +156,10 @@ class GeminiJsonClient:
                 raise
             except Exception as exc:
                 last_error = exc
+                if is_quota_error(exc) and self._switch_key(tried_keys):
+                    # Another key takes over right away; its tries start from scratch.
+                    attempt = 0
+                    continue
                 can_retry = attempt <= len(RETRY_DELAYS)
                 should_retry = retryable_error(exc) or "json" in str(exc).lower()
                 if not can_retry or not should_retry:
@@ -159,6 +169,18 @@ class GeminiJsonClient:
                 if self.cancel_event.wait(delay):
                     raise InterruptedError("Stopped by user.")
         raise RuntimeError(str(last_error) if last_error else "Gemini request failed.")
+
+    def _switch_key(self, tried_keys: set[str]) -> bool:
+        """Out of quota: move to the next fallback key from the shared key list."""
+        new_key = next_fallback("gemini", tried_keys)
+        if not new_key:
+            return False
+        tried_keys.add(new_key)
+        old_label = note_for("gemini", self.api_key)
+        self.api_key = new_key
+        self.client = genai.Client(api_key=new_key)
+        self.logger(f"Key {old_label} hết quota → chuyển sang key {note_for('gemini', new_key)}")
+        return True
 
     @staticmethod
     def audio_part(path: Path, mime_type: str = "audio/mpeg") -> Any:

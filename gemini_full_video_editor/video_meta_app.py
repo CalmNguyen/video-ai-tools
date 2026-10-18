@@ -12,11 +12,16 @@ from typing import Any
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
+from .api_keys import KeyPicker
+from .background_music import OUTPUT_SUFFIX as MUSIC_SUFFIX
+from .background_music import add_background_music, music_tracks
 from .gemini_audio import transcribe_media
 from .gemini_client import GeminiJsonClient
 from .media_utils import ensure_ffmpeg, probe_media
 from .settings import DEFAULT_MODELS, FLASH_MODELS, SettingsStore
+from .silence_trim import MusicOptions
 from .srt_utils import read_srt, write_srt
+from .upload_dialog import items_from_meta, open_upload_dialog
 from .video_metadata import LANGUAGE_AUTO, LANGUAGES, VideoMetadata, generate_video_metadata
 
 
@@ -28,9 +33,14 @@ VIDEO_TYPES = (
     ("Video/Audio", "*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.flv *.mp3 *.wav *.m4a"),
     ("All files", "*.*"),
 )
+MUSIC_TYPES = (
+    ("Audio", "*.mp3 *.wav *.m4a *.aac *.flac *.ogg"),
+    ("All files", "*.*"),
+)
 
 TASK_SRT = "srt"
 TASK_META = "meta"
+TASK_MUSIC = "music"
 
 
 @dataclass
@@ -38,8 +48,10 @@ class VideoItem:
     path: Path
     srt_status: str = "-"
     meta_status: str = "-"
+    music_status: str = "-"
     srt_path: Path | None = None
     meta: VideoMetadata | None = None
+    music_output: Path | None = None
 
 
 class VideoMetaWindow:
@@ -48,8 +60,8 @@ class VideoMetaWindow:
     def __init__(self, window: tk.Tk | tk.Toplevel):
         self.window = window
         self.window.title("Video → SRT + Title/Description/Thumbnail (Gemini)")
-        self.window.geometry("1180x780")
-        self.window.minsize(900, 620)
+        self.window.geometry("1180x860")
+        self.window.minsize(900, 700)
         self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.cancel_event = threading.Event()
         self.worker: threading.Thread | None = None
@@ -64,6 +76,15 @@ class VideoMetaWindow:
         self.language_var = tk.StringVar(value=LANGUAGE_AUTO)
         self.output_dir_var = tk.StringVar()
         self.overwrite_srt_var = tk.BooleanVar(value=False)
+        # Background music (ffmpeg only, no API key needed).
+        self.music_path_var = tk.StringVar()
+        self.music_volume_var = tk.StringVar(value="15")
+        self.music_orig_volume_var = tk.StringVar(value="100")
+        self.music_duck_var = tk.BooleanVar(value=True)
+        self.music_fade_in_var = tk.StringVar(value="1")
+        self.music_fade_out_var = tk.StringVar(value="2")
+        self.music_in_queue_var = tk.BooleanVar(value=False)
+        self.music_overwrite_var = tk.BooleanVar(value=False)
         self.status_var = tk.StringVar(
             value="Thêm video rồi chọn Lấy SRT, Tạo title/desc/thumbnail hoặc Xếp queue cả hai."
         )
@@ -79,14 +100,14 @@ class VideoMetaWindow:
         main = ttk.Frame(self.window, padding=10)
         main.pack(fill="both", expand=True)
         main.columnconfigure(0, weight=1)
-        main.rowconfigure(3, weight=1)
-        main.rowconfigure(5, weight=2)
+        main.rowconfigure(4, weight=1)
+        main.rowconfigure(6, weight=2)
 
         top = ttk.Frame(main)
         top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         top.columnconfigure(1, weight=1)
         ttk.Label(top, text="API Key").grid(row=0, column=0, sticky="w", padx=(0, 8))
-        ttk.Entry(top, textvariable=self.api_key_var, show="*").grid(row=0, column=1, sticky="ew")
+        KeyPicker(top, self.api_key_var).grid(row=0, column=1, sticky="ew")
         ttk.Checkbutton(top, text="Nhớ API key", variable=self.remember_key_var).grid(
             row=0, column=2, padx=(8, 0)
         )
@@ -121,17 +142,24 @@ class VideoMetaWindow:
         self.extra_text = scrolledtext.ScrolledText(instr, wrap="word", height=3)
         self.extra_text.pack(fill="x")
 
+        self._build_music(main)
+
         list_frame = ttk.Frame(main)
-        list_frame.grid(row=3, column=0, sticky="nsew")
+        list_frame.grid(row=4, column=0, sticky="nsew")
         list_frame.columnconfigure(0, weight=1)
         list_frame.rowconfigure(0, weight=1)
         self.tree = ttk.Treeview(
-            list_frame, columns=("video", "srt", "meta"), show="headings", selectmode="extended", height=6
+            list_frame,
+            columns=("video", "srt", "meta", "music"),
+            show="headings",
+            selectmode="extended",
+            height=6,
         )
         for column, title, width in (
-            ("video", "Video", 560),
-            ("srt", "SRT", 220),
-            ("meta", "Title/Desc/Thumbnail", 220),
+            ("video", "Video", 440),
+            ("srt", "SRT", 200),
+            ("meta", "Title/Desc/Thumbnail", 200),
+            ("music", "Nhạc nền", 200),
         ):
             self.tree.heading(column, text=title)
             self.tree.column(column, width=width, stretch=column == "video")
@@ -140,9 +168,10 @@ class VideoMetaWindow:
         scroll.grid(row=0, column=1, sticky="ns")
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.bind("<<TreeviewSelect>>", self._show_selected)
+        self.tree.bind("<Double-1>", self._open_music_output)
 
         actions = ttk.Frame(main)
-        actions.grid(row=4, column=0, sticky="ew", pady=6)
+        actions.grid(row=5, column=0, sticky="ew", pady=6)
         ttk.Button(actions, text="Thêm video...", command=self._add_videos).pack(side="left")
         ttk.Button(actions, text="Xóa đã chọn", command=self._remove_selected).pack(
             side="left", padx=(6, 0)
@@ -158,17 +187,22 @@ class VideoMetaWindow:
         self.both_button = ttk.Button(
             actions,
             text="Xếp queue: SRT + Title/Desc",
-            command=lambda: self._start((TASK_SRT, TASK_META)),
+            command=self._start_queue,
         )
         self.both_button.pack(side="left", padx=(6, 0))
+        self.music_button = ttk.Button(
+            actions, text="Gắn nhạc nền", command=lambda: self._start((TASK_MUSIC,))
+        )
+        self.music_button.pack(side="left", padx=(6, 0))
         self.stop_button = ttk.Button(actions, text="Dừng", command=self._stop, state="disabled")
         self.stop_button.pack(side="left", padx=(6, 0))
-        ttk.Label(actions, text="(không chọn dòng nào = chạy tất cả video)").pack(
-            side="left", padx=(10, 0)
-        )
+        ttk.Button(actions, text="Upload YouTube...", command=self._upload).pack(side="left", padx=(12, 0))
+        ttk.Label(
+            actions, text="(không chọn dòng nào = chạy tất cả; double-click = mở video có nhạc)"
+        ).pack(side="left", padx=(10, 0))
 
         detail = ttk.LabelFrame(main, text="Kết quả của video đang chọn", padding=6)
-        detail.grid(row=5, column=0, sticky="nsew")
+        detail.grid(row=6, column=0, sticky="nsew")
         detail.columnconfigure(1, weight=1)
         detail.rowconfigure(1, weight=1)
         detail.rowconfigure(2, weight=1)
@@ -193,7 +227,90 @@ class VideoMetaWindow:
         ttk.Button(detail, text="Copy", command=lambda: self._copy(self._text(self.thumb_text))).grid(
             row=2, column=2, sticky="n", padx=(6, 0), pady=(6, 0)
         )
-        ttk.Label(main, textvariable=self.status_var).grid(row=6, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(main, textvariable=self.status_var).grid(row=7, column=0, sticky="w", pady=(6, 0))
+
+    def _build_music(self, main: ttk.Frame) -> None:
+        box = ttk.LabelFrame(
+            main, text="Nhạc nền hàng loạt (chỉ cần FFmpeg, không tốn API)", padding=6
+        )
+        box.grid(row=3, column=0, sticky="ew", pady=(0, 6))
+        source = ttk.Frame(box)
+        source.pack(fill="x")
+        ttk.Label(source, text="File hoặc thư mục nhạc").pack(side="left")
+        ttk.Entry(source, textvariable=self.music_path_var).pack(
+            side="left", fill="x", expand=True, padx=(6, 0)
+        )
+        ttk.Button(source, text="Chọn file...", command=self._choose_music_file).pack(
+            side="left", padx=(6, 0)
+        )
+        ttk.Button(source, text="Chọn thư mục...", command=self._choose_music_dir).pack(
+            side="left", padx=(6, 0)
+        )
+        levels = ttk.Frame(box)
+        levels.pack(fill="x", pady=(4, 0))
+        ttk.Label(levels, text="Nhạc %").pack(side="left")
+        ttk.Spinbox(
+            levels, textvariable=self.music_volume_var, from_=0, to=200, increment=5, width=5
+        ).pack(side="left", padx=(4, 12))
+        ttk.Label(levels, text="Âm gốc %").pack(side="left")
+        ttk.Spinbox(
+            levels, textvariable=self.music_orig_volume_var, from_=0, to=300, increment=10, width=5
+        ).pack(side="left", padx=(4, 12))
+        ttk.Checkbutton(levels, text="Hạ nhạc khi có tiếng nói", variable=self.music_duck_var).pack(
+            side="left"
+        )
+        ttk.Label(levels, text="Fade in/out (s)").pack(side="left", padx=(12, 4))
+        ttk.Spinbox(
+            levels, textvariable=self.music_fade_in_var, from_=0, to=10, increment=0.5, width=4
+        ).pack(side="left")
+        ttk.Spinbox(
+            levels, textvariable=self.music_fade_out_var, from_=0, to=10, increment=0.5, width=4
+        ).pack(side="left", padx=(4, 0))
+        ttk.Checkbutton(
+            levels, text="Gắn nhạc luôn khi Xếp queue", variable=self.music_in_queue_var
+        ).pack(side="left", padx=(12, 0))
+        ttk.Checkbutton(
+            levels, text="Ghi đè video đã gắn nhạc", variable=self.music_overwrite_var
+        ).pack(side="left", padx=(12, 0))
+        ttk.Label(
+            box,
+            text=f"Kết quả: <tên video>{MUSIC_SUFFIX}.mp4 trong thư mục lưu. Chọn thư mục nhạc = "
+            "các bài được dùng lần lượt cho từng video; nhạc ngắn hơn video sẽ tự lặp lại.",
+        ).pack(anchor="w", pady=(4, 0))
+
+    def _upload(self) -> None:
+        """Selected rows (or all): the music version if there is one, with the Gemini metadata."""
+        ids = list(self.tree.selection()) or list(self.tree.get_children())
+        items = []
+        for iid in ids:
+            item = self.items[iid]
+            video = item.music_output if item.music_output and item.music_output.is_file() else item.path
+            if video.suffix.lower() in {".mp3", ".wav", ".m4a"}:
+                continue
+            meta = item.meta.to_dict() if item.meta else None
+            items.append(items_from_meta(video, meta))
+        open_upload_dialog(self.window, items, "Video → SRT + Title/Desc")
+
+    def _choose_music_file(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self.window, title="Chọn nhạc nền", filetypes=MUSIC_TYPES
+        )
+        if path:
+            self.music_path_var.set(path)
+
+    def _choose_music_dir(self) -> None:
+        path = filedialog.askdirectory(parent=self.window, title="Thư mục chứa nhạc nền")
+        if path:
+            self.music_path_var.set(path)
+
+    def _open_music_output(self, _event: object = None) -> None:
+        selection = self.tree.selection()
+        item = self.items.get(selection[0]) if selection else None
+        if item and item.music_output and item.music_output.is_file():
+            try:
+                os.startfile(str(item.music_output))  # type: ignore[attr-defined]
+            except (AttributeError, OSError) as exc:
+                self.status_var.set(f"Không mở được {item.music_output}: {exc}")
 
     @staticmethod
     def _text(widget: scrolledtext.ScrolledText) -> str:
@@ -212,6 +329,17 @@ class VideoMetaWindow:
         self.output_dir_var.set(str(data.get("output_dir", "")))
         self.overwrite_srt_var.set(bool(data.get("overwrite_srt", False)))
         self.extra_text.insert("1.0", str(data.get("extra", "")))
+        for key, var in (
+            ("music_path", self.music_path_var),
+            ("music_volume", self.music_volume_var),
+            ("music_orig_volume", self.music_orig_volume_var),
+            ("music_fade_in", self.music_fade_in_var),
+            ("music_fade_out", self.music_fade_out_var),
+        ):
+            var.set(str(data.get(key, var.get())))
+        self.music_duck_var.set(bool(data.get("music_duck", True)))
+        self.music_in_queue_var.set(bool(data.get("music_in_queue", False)))
+        self.music_overwrite_var.set(bool(data.get("music_overwrite", False)))
 
     def _save_settings(self) -> None:
         remember = self.remember_key_var.get()
@@ -223,6 +351,14 @@ class VideoMetaWindow:
                 "output_dir": self.output_dir_var.get().strip(),
                 "overwrite_srt": self.overwrite_srt_var.get(),
                 "extra": self._text(self.extra_text),
+                "music_path": self.music_path_var.get().strip(),
+                "music_volume": self.music_volume_var.get().strip(),
+                "music_orig_volume": self.music_orig_volume_var.get().strip(),
+                "music_duck": self.music_duck_var.get(),
+                "music_fade_in": self.music_fade_in_var.get().strip(),
+                "music_fade_out": self.music_fade_out_var.get().strip(),
+                "music_in_queue": self.music_in_queue_var.get(),
+                "music_overwrite": self.music_overwrite_var.get(),
                 "remember_api_key": remember,
                 "api_key": self.api_key_var.get().strip() if remember else "",
             }
@@ -244,7 +380,7 @@ class VideoMetaWindow:
             if iid in self.items:
                 continue
             self.items[iid] = VideoItem(path=path)
-            self.tree.insert("", "end", iid=iid, values=(str(path), "-", "-"))
+            self.tree.insert("", "end", iid=iid, values=(str(path), "-", "-", "-"))
             self._load_existing(iid)
 
     def _load_existing(self, iid: str) -> None:
@@ -268,12 +404,19 @@ class VideoMetaWindow:
                 item.meta_status = "Đã có kết quả"
             except (OSError, ValueError, KeyError, TypeError):
                 pass
+        music = out_dir / f"{item.path.stem}{MUSIC_SUFFIX}.mp4"
+        if music.is_file():
+            item.music_output = music
+            item.music_status = "Đã có video nhạc nền"
         self._refresh_row(iid)
 
     def _refresh_row(self, iid: str) -> None:
         if self.tree.exists(iid):
             item = self.items[iid]
-            self.tree.item(iid, values=(str(item.path), item.srt_status, item.meta_status))
+            self.tree.item(
+                iid,
+                values=(str(item.path), item.srt_status, item.meta_status, item.music_status),
+            )
 
     def _busy(self) -> bool:
         if self.worker and self.worker.is_alive():
@@ -318,17 +461,48 @@ class VideoMetaWindow:
         return Path(raw) if raw else video.parent
 
     # ---------- running ----------
+    def _start_queue(self) -> None:
+        tasks = (TASK_SRT, TASK_META)
+        self._start(tasks + (TASK_MUSIC,) if self.music_in_queue_var.get() else tasks)
+
+    def _music_config(self) -> dict[str, Any]:
+        raw = self.music_path_var.get().strip().strip('"')
+        if not raw:
+            raise ValueError("Chọn file nhạc hoặc thư mục nhạc nền.")
+        tracks = music_tracks(Path(raw))
+        if not tracks:
+            raise ValueError(f"Không tìm thấy file nhạc ở:\n{raw}")
+        try:
+            volume = float(self.music_volume_var.get()) / 100
+            orig_volume = float(self.music_orig_volume_var.get()) / 100
+            fade_in = float(self.music_fade_in_var.get())
+            fade_out = float(self.music_fade_out_var.get())
+        except ValueError:
+            raise ValueError("Âm lượng và fade của nhạc nền phải là số.") from None
+        return {
+            "tracks": tracks,
+            "volume": max(0.0, volume),
+            "orig_volume": max(0.0, orig_volume),
+            "duck": self.music_duck_var.get(),
+            "fade_in": max(0.0, fade_in),
+            "fade_out": max(0.0, fade_out),
+            "overwrite": self.music_overwrite_var.get(),
+        }
+
     def _start(self, tasks: tuple[str, ...]) -> None:
         if self.worker and self.worker.is_alive():
             return
         try:
             api_key = self.api_key_var.get().strip()
-            if not api_key:
-                raise ValueError("Nhập Gemini API key.")
             srt_model = self.srt_model_var.get().strip()
             meta_model = self.meta_model_var.get().strip()
-            if not srt_model or not meta_model:
-                raise ValueError("Chọn model cho cả hai việc.")
+            # Background music alone is plain ffmpeg: no Gemini key needed.
+            if set(tasks) - {TASK_MUSIC}:
+                if not api_key:
+                    raise ValueError("Nhập Gemini API key.")
+                if not srt_model or not meta_model:
+                    raise ValueError("Chọn model cho cả hai việc.")
+            music = self._music_config() if TASK_MUSIC in tasks else None
             ids = list(self.tree.selection()) or list(self.tree.get_children())
             if not ids:
                 raise ValueError("Thêm video trước.")
@@ -345,6 +519,7 @@ class VideoMetaWindow:
             "extra": self._text(self.extra_text),
             "overwrite_srt": self.overwrite_srt_var.get(),
             "output_dir": self.output_dir_var.get().strip(),
+            "music": music,
         }
         self.cancel_event.clear()
         self._set_busy(True)
@@ -361,15 +536,29 @@ class VideoMetaWindow:
                     raise InterruptedError("Stopped by user.")
                 item = self.items[iid]
                 self._log(f"[{position}/{len(ids)}] {item.path.name}")
-                try:
-                    self._process(iid, item, tasks, config)
-                except InterruptedError:
-                    raise
-                except Exception as exc:
-                    failed += 1
-                    traceback.print_exc()
-                    failed_task = TASK_META if TASK_META in tasks else TASK_SRT
-                    self.events.put(("row", (iid, failed_task, f"Lỗi: {exc}")))
+                gemini_tasks = tuple(task for task in tasks if task != TASK_MUSIC)
+                ok = True
+                if gemini_tasks:
+                    try:
+                        self._process(iid, item, gemini_tasks, config)
+                    except InterruptedError:
+                        raise
+                    except Exception as exc:
+                        ok = False
+                        traceback.print_exc()
+                        failed_task = TASK_META if TASK_META in gemini_tasks else TASK_SRT
+                        self.events.put(("row", (iid, failed_task, f"Lỗi: {exc}")))
+                # Music does not depend on the transcript, so it still runs if Gemini failed.
+                if TASK_MUSIC in tasks:
+                    try:
+                        self._add_music(iid, item, position - 1, config)
+                    except InterruptedError:
+                        raise
+                    except Exception as exc:
+                        ok = False
+                        traceback.print_exc()
+                        self.events.put(("row", (iid, TASK_MUSIC, f"Lỗi: {exc}")))
+                failed += 0 if ok else 1
             self.events.put(("done", failed))
         except InterruptedError:
             self.events.put(("stopped", None))
@@ -422,6 +611,31 @@ class VideoMetaWindow:
         base.with_suffix(".txt").write_text(meta.to_text(), encoding="utf-8")
         self.events.put(("meta", (iid, meta)))
 
+    def _add_music(self, iid: str, item: VideoItem, index: int, config: dict[str, Any]) -> None:
+        settings = config["music"]
+        video = item.path
+        out_dir = Path(config["output_dir"]) if config["output_dir"] else video.parent
+        output = out_dir / f"{video.stem}{MUSIC_SUFFIX}.mp4"
+        if output.is_file() and not settings["overwrite"]:
+            self.events.put(("music", (iid, output, "Bỏ qua: đã có video nhạc nền")))
+            return
+        tracks: list[Path] = settings["tracks"]
+        # A folder of tracks is used in turn so a batch does not all share one song.
+        track = tracks[index % len(tracks)]
+        self.events.put(("row", (iid, TASK_MUSIC, f"Đang gắn: {track.name}")))
+        music = MusicOptions(
+            path=track,
+            volume=settings["volume"],
+            duck=settings["duck"],
+            fade_in=settings["fade_in"],
+            fade_out=settings["fade_out"],
+        )
+        add_background_music(
+            video, output, probe_media(video), music, settings["orig_volume"], self.cancel_event
+        )
+        self.events.put(("music", (iid, output, f"Xong: {track.name}")))
+        self._log(f"Đã lưu video nhạc nền: {output}")
+
     def _log(self, message: str) -> None:
         self.events.put(("status", message))
 
@@ -439,8 +653,16 @@ class VideoMetaWindow:
                         item = self.items[iid]
                         if task == TASK_SRT:
                             item.srt_status = text
+                        elif task == TASK_MUSIC:
+                            item.music_status = text
                         else:
                             item.meta_status = text
+                        self._refresh_row(iid)
+                elif kind == "music":
+                    iid, path, text = payload
+                    if iid in self.items:
+                        self.items[iid].music_output = path
+                        self.items[iid].music_status = text
                         self._refresh_row(iid)
                 elif kind == "srt":
                     iid, path, text = payload
@@ -475,14 +697,14 @@ class VideoMetaWindow:
 
     def _set_busy(self, busy: bool) -> None:
         state = "disabled" if busy else "normal"
-        for button in (self.srt_button, self.meta_button, self.both_button):
+        for button in (self.srt_button, self.meta_button, self.both_button, self.music_button):
             button.configure(state=state)
         self.stop_button.configure(state="normal" if busy else "disabled")
 
     def _stop(self) -> None:
         self.cancel_event.set()
         self.stop_button.configure(state="disabled")
-        self.status_var.set("Đang dừng sau request Gemini hiện tại...")
+        self.status_var.set("Đang dừng sau bước hiện tại...")
 
     def _on_close(self) -> None:
         self.cancel_event.set()

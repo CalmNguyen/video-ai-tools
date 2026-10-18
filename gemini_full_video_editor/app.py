@@ -16,6 +16,7 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 from .asset_scanner import scan_assets
 from .edit_planner import EditPlanner
 from .gemini_audio import demo_moments_json, detect_demo_moments, transcribe_media
+from .api_keys import KeyPicker
 from .gemini_client import GeminiJsonClient
 from .media_utils import ensure_ffmpeg, probe_media
 from .models import Asset, Cue, DemoMoment, EditPlan, MediaInfo, RunConfig
@@ -115,9 +116,7 @@ class FullVideoEditorApp:
         gemini.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         gemini.columnconfigure(1, weight=1)
         ttk.Label(gemini, text="API Key").grid(row=0, column=0, sticky="w", padx=(0, 8))
-        ttk.Entry(gemini, textvariable=self.api_key_var, show="*").grid(
-            row=0, column=1, sticky="ew"
-        )
+        KeyPicker(gemini, self.api_key_var).grid(row=0, column=1, sticky="ew")
         ttk.Checkbutton(
             gemini, text="Remember API key", variable=self.remember_key_var
         ).grid(row=0, column=2, padx=(8, 0))

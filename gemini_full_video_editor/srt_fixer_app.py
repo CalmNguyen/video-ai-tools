@@ -10,6 +10,7 @@ from typing import Any, Callable
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
+from .api_keys import KeyPicker
 from .gemini_client import GeminiJsonClient
 from .settings import DEFAULT_MODELS, FLASH_MODELS, SettingsStore
 from .srt_fixer import (
@@ -88,7 +89,7 @@ class SrtFixerWindow:
         gemini.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         gemini.columnconfigure(1, weight=1)
         ttk.Label(gemini, text="API Key").grid(row=0, column=0, sticky="w", padx=(0, 8))
-        ttk.Entry(gemini, textvariable=self.api_key_var, show="*").grid(row=0, column=1, sticky="ew")
+        KeyPicker(gemini, self.api_key_var).grid(row=0, column=1, sticky="ew")
         ttk.Checkbutton(gemini, text="Nhớ API key", variable=self.remember_key_var).grid(
             row=0, column=2, padx=(8, 16)
         )

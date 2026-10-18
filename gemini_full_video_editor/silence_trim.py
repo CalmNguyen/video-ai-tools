@@ -196,15 +196,36 @@ def no_cut_plan(duration: float) -> TrimPlan:
     return plan_cuts([], duration, TrimOptions())
 
 
+def subtract_ranges(
+    silences: Sequence[tuple[float, float]], protected: Sequence[tuple[float, float]]
+) -> list[tuple[float, float]]:
+    """Remove the protected ranges from the silences (they are never cut)."""
+    result = list(silences)
+    for p_start, p_end in protected:
+        pieces: list[tuple[float, float]] = []
+        for start, end in result:
+            if end <= p_start or start >= p_end:
+                pieces.append((start, end))
+                continue
+            if start < p_start:
+                pieces.append((start, p_start))
+            if end > p_end:
+                pieces.append((p_end, end))
+        result = pieces
+    return result
+
+
 def analyze(
     audio: Path,
     options: TrimOptions,
     audio_duration: float,
     video_duration: float = 0.0,
     fps: float = DEFAULT_FPS,
+    protected: Sequence[tuple[float, float]] = (),
 ) -> TrimPlan:
     """Plan the cuts over max(audio, video) length; if the video runs longer than the
-    voice, that tail counts as trailing silence (kept unless trim_edges)."""
+    voice, that tail counts as trailing silence (kept unless trim_edges).
+    Silence inside a `protected` range (e.g. original audio kept on purpose) is kept."""
     duration = max(audio_duration, video_duration)
     silences = detect_silences(audio, options.noise_db, options.min_silence, audio_duration)
     if duration > audio_duration + 1e-3:
@@ -212,6 +233,8 @@ def analyze(
             silences[-1] = (silences[-1][0], duration)
         else:
             silences.append((audio_duration, duration))
+    if protected:
+        silences = subtract_ranges(silences, protected)
     return plan_cuts(silences, duration, options, fps)
 
 
@@ -287,23 +310,27 @@ def music_filter(
 
 def layout_filter(layout: str, source: str, output: str) -> str:
     width, height = VERTICAL_SIZE
-    if layout == LAYOUT_VERTICAL_CROP:
+    if layout in (LAYOUT_VERTICAL_CROP, LAYOUT_VERTICAL_BLUR):
+        return fit_filter(source, output, width, height, crop=layout == LAYOUT_VERTICAL_CROP)
+    return f"{source}scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1{output}"
+
+
+def fit_filter(source: str, output: str, width: int, height: int, *, crop: bool) -> str:
+    """Put any frame into width x height: zoom + crop, or fit it whole over a blurred,
+    zoomed copy of itself (blurred at quarter size: same look, much faster)."""
+    if crop:
         return (
             f"{source}scale={width}:{height}:force_original_aspect_ratio=increase,"
             f"crop={width}:{height},setsar=1{output}"
         )
-    if layout == LAYOUT_VERTICAL_BLUR:
-        # Whole frame fitted in the middle over a blurred, zoomed copy of itself
-        # (blurred at quarter size: same look, much faster).
-        return (
-            f"{source}split=2[bg_src][fg_src];"
-            f"[bg_src]scale={width // 4}:{height // 4}:force_original_aspect_ratio=increase,"
-            f"crop={width // 4}:{height // 4},boxblur=10:2,scale={width}:{height},setsar=1[bg];"
-            f"[fg_src]scale={width}:{height}:force_original_aspect_ratio=decrease,"
-            f"scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[fg];"
-            f"[bg][fg]overlay=(W-w)/2:(H-h)/2{output}"
-        )
-    return f"{source}scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1{output}"
+    return (
+        f"{source}split=2[bg_src][fg_src];"
+        f"[bg_src]scale={width // 4}:{height // 4}:force_original_aspect_ratio=increase,"
+        f"crop={width // 4}:{height // 4},boxblur=10:2,scale={width}:{height},setsar=1[bg];"
+        f"[fg_src]scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        f"scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[fg];"
+        f"[bg][fg]overlay=(W-w)/2:(H-h)/2{output}"
+    )
 
 
 @lru_cache(maxsize=1)
@@ -384,11 +411,13 @@ def render_trimmed(
         raise ValueError("Cần audio hoặc video.")
     inputs: list[str] = []
     if video is not None:
-        inputs += ["-i", str(video)]
+        # A mid-stream change of frame parameters (e.g. colour tags of joined clips) must not
+        # rebuild the graph: that resets every trim/concat and scrambles the timestamps.
+        inputs += ["-reinit_filter", "0", "-i", str(video)]
     if audio is not None:
         inputs += ["-i", str(audio)]
     audio_input = 1 if video is not None and audio is not None else 0
-    music_input = len(inputs) // 2
+    music_input = sum(1 for arg in inputs if arg == "-i")
     if music is not None:
         inputs += ["-stream_loop", "-1", "-i", str(music.path)]
     output.parent.mkdir(parents=True, exist_ok=True)
