@@ -8,13 +8,15 @@ import queue
 import threading
 import traceback
 import webbrowser
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Sequence
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 
+from . import i18n
+from .ui_fit import scroll_body
 from .settings import SettingsStore
 from .youtube_upload import (
     CATEGORIES,
@@ -35,6 +37,19 @@ from .youtube_upload import (
     save_accounts,
     studio_url,
     sync_account,
+)
+from .youtube_schedule import (
+    DEFAULT_OFFSET,
+    TIMEZONES,
+    WEEKDAYS,
+    build_slots,
+    describe,
+    format_days,
+    last_scheduled,
+    parse_date,
+    parse_days,
+    parse_times,
+    tz_of,
 )
 
 
@@ -76,8 +91,8 @@ class UploadDialog:
     def __init__(self, window: tk.Toplevel, items: list[UploadItem], source: str):
         self.window = window
         self.window.title(f"Upload YouTube{' - ' + source if source else ''}")
-        self.window.geometry("1180x860")
-        self.window.minsize(960, 700)
+        self.window.geometry("1240x940")
+        self.window.minsize(1000, 760)
         self.window.transient(window.master)
         self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.cancel_event = threading.Event()
@@ -100,7 +115,18 @@ class UploadDialog:
         self.kids_var = tk.BooleanVar(value=False)
         self.notify_var = tk.BooleanVar(value=False)
         self.language_var = tk.StringVar()
-        self.schedule_var = tk.StringVar()
+        # Batch schedule: start date + publish time(s) + weekdays, one slot per ticked video.
+        self.schedule_on_var = tk.BooleanVar(value=False)
+        self.start_var = tk.StringVar(value=date.today().isoformat())
+        self.times_var = tk.StringVar(value="21:00")
+        self.tz_var = tk.StringVar(value=next(k for k, v in TIMEZONES.items() if v == DEFAULT_OFFSET))
+        self.day_vars = [tk.BooleanVar(value=True) for _ in WEEKDAYS]
+        self.days_text_var = tk.StringVar()
+        self.schedule_info_var = tk.StringVar()
+        self.schedule_error = ""
+        self.continue_after: datetime | None = None
+        self._setting_start = False
+        self._schedule_job: str | None = None
         self.title_var = tk.StringVar()
         self.title_count_var = tk.StringVar()
         self.tags_var = tk.StringVar()
@@ -117,12 +143,15 @@ class UploadDialog:
                 # Already uploaded: unticked so it is not uploaded twice by accident.
                 item.selected = False
                 item.video_id = str(previous.get("video_id", ""))
+                item.publish_at = str(previous.get("publish_at", ""))
                 item.status = f"Đã up trước đó ({previous.get('uploaded_at', '')[:10]})"
             iid = str(len(self.items))
             self.items[iid] = item
             self.tree.insert("", "end", iid=iid)
             self._refresh(iid)
         self._update_count()
+        self._watch_schedule()
+        self._recompute_schedule()
         children = self.tree.get_children()
         if children:
             self.tree.selection_set(children[0])
@@ -132,7 +161,7 @@ class UploadDialog:
 
     # ---------- UI ----------
     def _build_ui(self) -> None:
-        main = ttk.Frame(self.window, padding=10)
+        main = ttk.Frame(scroll_body(self.window), padding=10)
         main.pack(fill="both", expand=True)
         main.columnconfigure(0, weight=1)
         main.rowconfigure(2, weight=1)
@@ -183,21 +212,53 @@ class UploadDialog:
         ttk.Checkbutton(row2, text="Báo cho người đăng ký", variable=self.notify_var).pack(side="left", padx=(12, 0))
         ttk.Label(row2, text="Ngôn ngữ (vi, en...)").pack(side="left", padx=(12, 4))
         ttk.Entry(row2, textvariable=self.language_var, width=6).pack(side="left")
-        ttk.Label(row2, text="Lên lịch công khai (YYYY-MM-DD HH:MM, trống = không)").pack(side="left", padx=(12, 4))
-        ttk.Entry(row2, textvariable=self.schedule_var, width=18).pack(side="left")
+
+        plan = ttk.LabelFrame(opts, text="Lên lịch đăng hàng loạt", padding=4)
+        plan.pack(fill="x", pady=(6, 0))
+        line = ttk.Frame(plan)
+        line.pack(fill="x")
+        ttk.Checkbutton(
+            line, text="Lên lịch (video để Riêng tư, tự công khai đúng giờ)", variable=self.schedule_on_var
+        ).pack(side="left")
+        ttk.Label(line, text="Bắt đầu từ ngày").pack(side="left", padx=(12, 4))
+        ttk.Entry(line, textvariable=self.start_var, width=12).pack(side="left")
+        ttk.Button(line, text="Tiếp nối lịch cuối của kênh", command=self._continue_schedule).pack(
+            side="left", padx=(6, 0)
+        )
+        ttk.Label(line, text="Giờ đăng").pack(side="left", padx=(12, 4))
+        ttk.Entry(line, textvariable=self.times_var, width=14).pack(side="left")
+        ttk.Label(line, text="Múi giờ").pack(side="left", padx=(12, 4))
+        ttk.Combobox(line, textvariable=self.tz_var, values=list(TIMEZONES), state="readonly", width=18).pack(
+            side="left"
+        )
+        line2 = ttk.Frame(plan)
+        line2.pack(fill="x", pady=(4, 0))
+        ttk.Label(line2, text="Đăng vào").pack(side="left")
+        for name, var in zip(WEEKDAYS, self.day_vars):
+            ttk.Checkbutton(line2, text=name, variable=var).pack(side="left", padx=(6, 0))
+        ttk.Label(line2, text="hoặc gõ nhanh").pack(side="left", padx=(12, 4))
+        days_entry = ttk.Entry(line2, textvariable=self.days_text_var, width=14)
+        days_entry.pack(side="left")
+        days_entry.bind("<Return>", lambda _e: self._apply_days_text())
+        days_entry.bind("<FocusOut>", lambda _e: self._apply_days_text())
+        ttk.Label(line2, text="(vd: 2 4 6 7 CN; 8 = CN)", foreground="#666").pack(side="left", padx=(4, 0))
+        ttk.Label(plan, textvariable=self.schedule_info_var, foreground="#0a5").pack(anchor="w", pady=(4, 0))
 
         panes = ttk.PanedWindow(main, orient="horizontal")
         panes.grid(row=2, column=0, sticky="nsew")
         left = ttk.Frame(panes)
         left.columnconfigure(0, weight=1)
         left.rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(left, columns=("up", "file", "title", "size", "status"), show="headings", selectmode="extended")
+        self.tree = ttk.Treeview(
+            left, columns=("up", "file", "title", "schedule", "size", "status"), show="headings", selectmode="extended"
+        )
         for column, title, width in (
             ("up", "Up", 40),
-            ("file", "File", 200),
-            ("title", "Title", 260),
-            ("size", "Dung lượng", 75),
-            ("status", "Trạng thái", 190),
+            ("file", "File", 170),
+            ("title", "Title", 230),
+            ("schedule", "Lịch đăng", 130),
+            ("size", "Dung lượng", 70),
+            ("status", "Trạng thái", 170),
         ):
             self.tree.heading(column, text=title)
             self.tree.column(column, width=width, stretch=column in {"title", "status"}, anchor="center" if column == "up" else "w")
@@ -213,6 +274,8 @@ class UploadDialog:
         bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         ttk.Button(bar, text="Tick tất cả", command=lambda: self._set_all(True)).pack(side="left")
         ttk.Button(bar, text="Bỏ tick tất cả", command=lambda: self._set_all(False)).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="Lên", width=5, command=lambda: self._move(-1)).pack(side="left", padx=(10, 0))
+        ttk.Button(bar, text="Xuống", width=6, command=lambda: self._move(1)).pack(side="left", padx=(4, 0))
         ttk.Label(bar, text="Click ô Up hoặc phím Space để tick; double-click = mở video trên Studio").pack(
             side="left", padx=(10, 0)
         )
@@ -271,6 +334,17 @@ class UploadDialog:
         self.language_var.set(str(data.get("language", "")))
         self._saved_playlist = str(data.get("playlist_id", ""))
         self._saved_account = str(data.get("last_account", ""))
+        self.schedule_on_var.set(bool(data.get("schedule_on", False)))
+        self.times_var.set(str(data.get("schedule_times", "")) or "21:00")
+        if data.get("schedule_tz") in TIMEZONES:
+            self.tz_var.set(str(data["schedule_tz"]))
+        try:
+            days = parse_days(str(data.get("schedule_days", "")))
+        except ValueError:
+            days = set()
+        if days:
+            for index, var in enumerate(self.day_vars):
+                var.set(index in days)
 
     def _save_settings(self) -> None:
         self.settings.save(
@@ -283,6 +357,10 @@ class UploadDialog:
                 "language": self.language_var.get().strip(),
                 "playlist_id": self.playlist_ids.get(self.playlist_var.get(), ""),
                 "last_account": self.account.channel_id if self.account else self._saved_account,
+                "schedule_on": self.schedule_on_var.get(),
+                "schedule_times": self.times_var.get().strip(),
+                "schedule_tz": self.tz_var.get(),
+                "schedule_days": format_days(self._days()),
             }
         )
 
@@ -403,12 +481,127 @@ class UploadDialog:
         if self.accounts:
             self._select_account(self.accounts[0])
 
+    # ---------- batch schedule ----------
+    def _watch_schedule(self) -> None:
+        for var in (self.schedule_on_var, self.times_var, self.tz_var, *self.day_vars):
+            var.trace_add("write", lambda *_: self._schedule_soon())
+        self.start_var.trace_add("write", lambda *_: self._on_start_changed())
+
+    def _on_start_changed(self) -> None:
+        if not self._setting_start:
+            # A date typed by hand replaces "continue after the last scheduled video".
+            self.continue_after = None
+        self._schedule_soon()
+
+    def _schedule_soon(self) -> None:
+        if self._schedule_job:
+            self.window.after_cancel(self._schedule_job)
+        self._schedule_job = self.window.after(250, self._recompute_schedule)
+
+    def _days(self) -> set[int]:
+        return {index for index, var in enumerate(self.day_vars) if var.get()}
+
+    def _apply_days_text(self) -> None:
+        text = self.days_text_var.get().strip()
+        if not text:
+            return
+        try:
+            days = parse_days(text)
+        except ValueError as exc:
+            self.schedule_info_var.set(str(exc))
+            return
+        for index, var in enumerate(self.day_vars):
+            var.set(index in days)
+
+    def _offset(self) -> float:
+        return TIMEZONES.get(self.tz_var.get(), DEFAULT_OFFSET)
+
+    def _continue_schedule(self) -> None:
+        if not self.account:
+            messagebox.showinfo("Chưa chọn tài khoản", "Chọn kênh trước.", parent=self.window)
+            return
+        last = last_scheduled(self.account.channel_id, self.account.channel)
+        if last is None:
+            messagebox.showinfo(
+                "Chưa có lịch",
+                "Kênh này chưa có video nào được tool lên lịch. Chọn ngày bắt đầu bằng tay.",
+                parent=self.window,
+            )
+            return
+        local = last.astimezone(tz_of(self._offset()))
+        self._setting_start = True
+        try:
+            self.start_var.set(local.date().isoformat())
+        finally:
+            self._setting_start = False
+        self.continue_after = last
+        self.schedule_on_var.set(True)
+        self._recompute_schedule()
+
+    def _recompute_schedule(self) -> None:
+        """Give every ticked video the next slot, in list order."""
+        self._schedule_job = None
+        ticked = [iid for iid in self.tree.get_children() if self.items[iid].selected]
+        for iid, item in self.items.items():
+            if not item.video_id:
+                item.publish_at = ""
+        self.schedule_error = ""
+        if self.schedule_on_var.get() and ticked:
+            try:
+                days = self._days()
+                if not days:
+                    raise ValueError("Chọn ít nhất một thứ để đăng.")
+                slots = build_slots(
+                    len(ticked),
+                    parse_date(self.start_var.get()),
+                    days,
+                    parse_times(self.times_var.get()),
+                    self._offset(),
+                    after=self.continue_after,
+                )
+            except ValueError as exc:
+                self.schedule_error = str(exc)
+                self.schedule_info_var.set(str(exc))
+            else:
+                for iid, slot in zip(ticked, slots):
+                    self.items[iid].publish_at = slot.isoformat()
+                english = i18n.english()
+                after = f" (tiếp nối sau {describe(self.continue_after.astimezone(slots[0].tzinfo), english)})" if self.continue_after else ""
+                self.schedule_info_var.set(
+                    f"{len(slots)} video: {describe(slots[0], english)} → {describe(slots[-1], english)}, "
+                    f"{self.tz_var.get()}{after}"
+                )
+        elif self.schedule_on_var.get():
+            self.schedule_info_var.set("Tick video để xếp lịch.")
+        else:
+            self.schedule_info_var.set("")
+        for iid in self.items:
+            self._refresh(iid)
+
+    def _move(self, delta: int) -> None:
+        if self.worker and self.worker.is_alive():
+            return
+        children = list(self.tree.get_children())
+        for iid in sorted(self.tree.selection(), key=children.index, reverse=delta > 0):
+            target = self.tree.index(iid) + delta
+            if 0 <= target < len(children):
+                self.tree.move(iid, "", target)
+        self._recompute_schedule()
+
     # ---------- list ----------
     def _refresh(self, iid: str) -> None:
         item = self.items[iid]
+        schedule = "-"
+        if item.publish_at:
+            try:
+                schedule = describe(datetime.fromisoformat(item.publish_at), i18n.english())
+            except ValueError:
+                schedule = item.publish_at
         self.tree.item(
             iid,
-            values=(CHECK if item.selected else UNCHECK, item.path.name, item.title, size_text(item.path), item.status),
+            values=(
+                CHECK if item.selected else UNCHECK, item.path.name, item.title, schedule, size_text(item.path), item.status
+            ),
         )
 
     def _update_count(self) -> None:
@@ -422,6 +615,7 @@ class UploadDialog:
             self.items[iid].selected = not self.items[iid].selected
             self._refresh(iid)
         self._update_count()
+        self._recompute_schedule()
 
     def _set_all(self, value: bool) -> None:
         if self.worker and self.worker.is_alive():
@@ -430,6 +624,7 @@ class UploadDialog:
             item.selected = value
             self._refresh(iid)
         self._update_count()
+        self._recompute_schedule()
 
     def _on_click(self, event: tk.Event) -> None:
         if self.tree.identify_column(event.x) == "#1" and self.tree.identify_region(event.x, event.y) == "cell":
@@ -488,8 +683,10 @@ class UploadDialog:
             item.video_id = ""
             item.status = "-"
             item.selected = True
+            item.publish_at = ""
             self._refresh(self.current)
             self._update_count()
+            self._recompute_schedule()
 
     def _open_studio(self, event: tk.Event) -> None:
         iid = self.tree.identify_row(event.y)
@@ -499,16 +696,6 @@ class UploadDialog:
 
     # ---------- upload ----------
     def _options(self) -> UploadOptions:
-        publish_at = ""
-        raw = self.schedule_var.get().strip()
-        if raw:
-            try:
-                when = datetime.strptime(raw, "%Y-%m-%d %H:%M").astimezone()
-            except ValueError:
-                raise ValueError("Lịch công khai phải dạng YYYY-MM-DD HH:MM, ví dụ 2026-10-20 19:00.") from None
-            if when <= datetime.now().astimezone():
-                raise ValueError("Lịch công khai phải ở tương lai.")
-            publish_at = when.isoformat()
         return UploadOptions(
             privacy=self._key(PRIVACY, self.privacy_var.get(), "private"),
             category_id=self._key(CATEGORIES, self.category_var.get(), "22"),
@@ -516,7 +703,6 @@ class UploadDialog:
             notify_subscribers=self.notify_var.get(),
             playlist_id=self.playlist_ids.get(self.playlist_var.get(), ""),
             language=self.language_var.get().strip(),
-            publish_at=publish_at,
         )
 
     def _start(self) -> None:
@@ -535,14 +721,30 @@ class UploadDialog:
             if no_title:
                 raise ValueError("Các video sau chưa có title:\n" + "\n".join(no_title))
             options = self._options()
+            # Slots are taken again now, so none of them has slipped into the past.
+            self._recompute_schedule()
+            if self.schedule_on_var.get() and self.schedule_error:
+                raise ValueError(self.schedule_error)
         except ValueError as exc:
             messagebox.showerror("Chưa upload được", str(exc), parent=self.window)
             return
         self._save_settings()
         privacy = PRIVACY[options.privacy]
-        when = f"\nLên lịch công khai: {self.schedule_var.get().strip()}" if options.publish_at else ""
+        scheduled = [self.items[iid] for iid in jobs if self.items[iid].publish_at]
+        english = i18n.english()
+        when = ""
+        if scheduled:
+            privacy = PRIVACY["private"]
+            first = describe(datetime.fromisoformat(scheduled[0].publish_at), english)
+            last = describe(datetime.fromisoformat(scheduled[-1].publish_at), english)
+            when = f"\nLên lịch công khai: {first} → {last} ({self.tz_var.get()})"
         playlist = f"\nThêm vào playlist: {self.playlist_var.get()}" if options.playlist_id else ""
-        lines = "\n".join(f"  • {self.items[iid].title[:70]}" for iid in jobs[:12])
+
+        def line(item: UploadItem) -> str:
+            slot = describe(datetime.fromisoformat(item.publish_at), english) + " — " if item.publish_at else ""
+            return f"  • {slot}{item.title[:60]}"
+
+        lines = "\n".join(line(self.items[iid]) for iid in jobs[:12])
         more = f"\n  ... và {len(jobs) - 12} video nữa" if len(jobs) > 12 else ""
         if not messagebox.askyesno(
             "Xác nhận upload",
@@ -584,7 +786,14 @@ class UploadDialog:
                     return
                 continue
             done += 1
-            remember_upload(item.path, video_id, item.title, self.uploader.channel_title)
+            remember_upload(
+                item.path,
+                video_id,
+                item.title,
+                self.uploader.channel_title,
+                self.uploader.channel_id,
+                item.publish_at,
+            )
             note = f" ({'; '.join(warnings)})" if warnings else ""
             self.events.put(("row", (iid, {"status": f"Xong: {video_id}{note}", "video_id": video_id, "selected": False})))
         self.events.put(("idle", f"Upload xong {done} video" + (f", {failed} lỗi." if failed else ".")))

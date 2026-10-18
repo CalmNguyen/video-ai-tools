@@ -11,6 +11,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from .api_keys import KeyPicker
+from .ui_fit import scroll_body
 from .gemini_client import GeminiJsonClient
 from .settings import DEFAULT_MODELS, FLASH_MODELS, SettingsStore
 from .srt_fixer import (
@@ -79,7 +80,7 @@ class SrtFixerWindow:
         self.window.after(120, self._flush_events)
 
     def _build_ui(self) -> None:
-        main = ttk.Frame(self.window, padding=10)
+        main = ttk.Frame(scroll_body(self.window), padding=10)
         main.pack(fill="both", expand=True)
         main.columnconfigure(0, weight=1)
         main.rowconfigure(2, weight=1)

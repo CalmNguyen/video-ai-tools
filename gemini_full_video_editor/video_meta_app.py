@@ -13,6 +13,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from .api_keys import KeyPicker
+from .ui_fit import scroll_body
 from .background_music import OUTPUT_SUFFIX as MUSIC_SUFFIX
 from .background_music import add_background_music, music_tracks
 from .gemini_audio import transcribe_media
@@ -97,7 +98,7 @@ class VideoMetaWindow:
 
     # ---------- UI ----------
     def _build_ui(self) -> None:
-        main = ttk.Frame(self.window, padding=10)
+        main = ttk.Frame(scroll_body(self.window), padding=10)
         main.pack(fill="both", expand=True)
         main.columnconfigure(0, weight=1)
         main.rowconfigure(4, weight=1)

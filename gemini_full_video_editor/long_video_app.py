@@ -15,6 +15,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from .api_keys import KeyPicker
+from .ui_fit import scroll_body
 from .gemini_audio import transcribe_media
 from .gemini_client import GeminiJsonClient
 from .long_video import (
@@ -274,7 +275,7 @@ class LongVideoWindow:
 
     # ---------- UI ----------
     def _build_ui(self) -> None:
-        main = ttk.Frame(self.window, padding=10)
+        main = ttk.Frame(scroll_body(self.window), padding=10)
         main.pack(fill="both", expand=True)
         main.columnconfigure(0, weight=1)
         main.rowconfigure(3, weight=1)

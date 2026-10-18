@@ -46,6 +46,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from gemini_full_video_editor.api_keys import KeyPicker
+from gemini_full_video_editor.ui_fit import scroll_body
 
 
 def _load_stdlib_copy_before_local_modules() -> None:
@@ -2427,7 +2428,7 @@ class GeminiTtsForFreeApp:
         self.root.after(150, self._flush_logs)
 
     def _build_ui(self) -> None:
-        frame = ttk.Frame(self.root, padding=12)
+        frame = ttk.Frame(scroll_body(self.root), padding=12)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(5, weight=3)

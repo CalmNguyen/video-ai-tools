@@ -13,6 +13,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .media_utils import ensure_ffmpeg, probe_media
+from .ui_fit import scroll_body
 from .settings import SettingsStore
 from .silence_trim import (
     DEFAULT_FPS,
@@ -129,7 +130,7 @@ class SilenceTrimWindow:
 
     # ---------- UI ----------
     def _build_ui(self) -> None:
-        main = ttk.Frame(self.window, padding=10)
+        main = ttk.Frame(scroll_body(self.window), padding=10)
         main.pack(fill="both", expand=True)
         main.columnconfigure(0, weight=1)
         main.rowconfigure(2, weight=3)

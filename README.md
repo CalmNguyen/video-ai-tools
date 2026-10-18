@@ -14,6 +14,11 @@ Lựa chọn được lưu trong `videoai_ui.settings.json` và áp dụng cho t
 giữ ngôn ngữ cũ tới khi mở lại). Có thể ép ngôn ngữ bằng biến môi trường `VIDEOAI_LANG=en` / `vi`.
 Bản dịch nằm trong `gemini_full_video_editor/i18n_en.py`; thêm câu mới thì thêm một dòng vào đó.
 
+Màn hình nhỏ (laptop, Windows scale 125-150%): cửa sổ tool tự co cho vừa màn hình (to hơn màn
+hình thì tự mở phóng to). Nếu nội dung vẫn không đủ chỗ, các ô chữ/bảng co lại trước, sau đó
+cửa sổ hiện thanh cuộn (lăn chuột để cuộn, Shift + lăn để cuộn ngang) nên không nút nào bị che.
+Màn hình lớn thì giao diện y như cũ.
+
 Launcher có: Cắt Short từ video dài, Full Video Editor, Tự lên kịch bản + TTS +
 dựng video, Sửa SRT bằng Gemini, Video → SRT + Title/Desc (+ nhạc nền hàng loạt), Ghép nhiều
 video thành video dài, Video dài → Short viết lại kịch bản, Thêm giọng từ SRT vào video, Cắt khoảng lặng MP3 + MP4, và Tải video.
@@ -66,8 +71,14 @@ mỗi kênh có quota ~6 video/ngày riêng.
 Trong cửa sổ upload:
 
 - `Chế độ` mặc định **Riêng tư (private)**; có Không công khai / Công khai, danh mục, playlist,
-  `Dành cho trẻ em`, `Báo cho người đăng ký` (mặc định tắt), ngôn ngữ, và `Lên lịch công khai`
-  (`YYYY-MM-DD HH:MM`, video để private rồi tự công khai đúng giờ).
+  `Dành cho trẻ em`, `Báo cho người đăng ký` (mặc định tắt), ngôn ngữ.
+- **Lên lịch đăng hàng loạt**: tick `Lên lịch`, chọn `Bắt đầu từ ngày`, `Giờ đăng` (vd `21:00`,
+  hoặc nhiều giờ `12:00, 21:00`), `Múi giờ` (mặc định UTC+7 Việt Nam) và các thứ đăng (tick T2…CN
+  hoặc gõ nhanh `2 4 6 7 8`, `3 5 6 7`; 8 = CN). Mỗi video đã tick lấy slot kế tiếp theo thứ tự
+  trong danh sách (cột `Lịch đăng`; `Lên`/`Xuống` để đổi thứ tự). Video để private rồi YouTube tự
+  công khai đúng giờ. `Tiếp nối lịch cuối của kênh` bắt đầu ngay sau video gần nhất tool đã lên
+  lịch cho kênh đó, nên đợt sau tự nối tiếp đợt trước. Giờ đã qua (hoặc trong 15 phút tới) được
+  bỏ qua.
 - Click ô `Up` (hoặc phím Space) để tick/bỏ tick. Chọn một dòng để sửa title (đếm ký tự, tối
   đa 100), description, tags (cách nhau dấu phẩy), thumbnail, hoặc đổi file video.
 - Ảnh cùng tên video (`.jpg`/`.png`, hoặc `_thumbnail.jpg`) tự dùng làm thumbnail. Thumbnail

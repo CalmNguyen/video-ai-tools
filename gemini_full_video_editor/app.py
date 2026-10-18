@@ -17,6 +17,7 @@ from .asset_scanner import scan_assets
 from .edit_planner import EditPlanner
 from .gemini_audio import demo_moments_json, detect_demo_moments, transcribe_media
 from .api_keys import KeyPicker
+from .ui_fit import scroll_body
 from .gemini_client import GeminiJsonClient
 from .media_utils import ensure_ffmpeg, probe_media
 from .models import Asset, Cue, DemoMoment, EditPlan, MediaInfo, RunConfig
@@ -107,7 +108,7 @@ class FullVideoEditorApp:
         self.root.after(120, self._flush_events)
 
     def _build_ui(self) -> None:
-        main = ttk.Frame(self.root, padding=10)
+        main = ttk.Frame(scroll_body(self.root), padding=10)
         main.pack(fill="both", expand=True)
         main.columnconfigure(0, weight=1)
         main.rowconfigure(6, weight=1)

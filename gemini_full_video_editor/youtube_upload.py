@@ -123,6 +123,8 @@ class UploadItem:
     selected: bool = True
     status: str = "-"
     video_id: str = ""
+    # RFC 3339 publish time of this video (batch schedule); empty = publish as set.
+    publish_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -252,12 +254,16 @@ def file_key(path: Path) -> str:
         return str(path)
 
 
-def remember_upload(path: Path, video_id: str, title: str, channel: str) -> None:
+def remember_upload(
+    path: Path, video_id: str, title: str, channel: str, channel_id: str = "", publish_at: str = ""
+) -> None:
     history = load_history()
     history[file_key(path)] = {
         "video_id": video_id,
         "title": title,
         "channel": channel,
+        "channel_id": channel_id,
+        "publish_at": publish_at,
         "uploaded_at": datetime.now().isoformat(timespec="seconds"),
     }
     write_json(HISTORY_PATH, history)
@@ -351,10 +357,11 @@ class YouTubeUploader:
             "privacyStatus": options.privacy,
             "selfDeclaredMadeForKids": options.made_for_kids,
         }
-        if options.publish_at:
+        publish_at = item.publish_at or options.publish_at
+        if publish_at:
             # Scheduling only works on private videos.
             status["privacyStatus"] = "private"
-            status["publishAt"] = options.publish_at
+            status["publishAt"] = publish_at
         media = MediaFileUpload(str(item.path), chunksize=CHUNK_SIZE, resumable=True, mimetype="video/*")
         request = self.service.videos().insert(
             part="snippet,status",

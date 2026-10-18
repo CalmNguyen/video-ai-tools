@@ -15,6 +15,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from gemini_full_video_editor import i18n
+from gemini_full_video_editor.ui_fit import scroll_body
 
 
 ROOT = Path(__file__).resolve().parent
@@ -76,7 +77,8 @@ TOOLS = (
 class LauncherApp:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.resizable(False, False)
+        # Scrolls instead of cutting off tools on a small screen.
+        self.body = scroll_body(root)
         self.status_var = tk.StringVar(value="Chọn một tool để mở.")
         self.language_var = tk.StringVar(value=i18n.LANGUAGES[i18n.current_language()])
         self.main: ttk.Frame | None = None
@@ -88,7 +90,7 @@ class LauncherApp:
             self.main.destroy()
         self.root.title("VideoAI Tools")
         root = self.root
-        main = self.main = ttk.Frame(root, padding=16)
+        main = self.main = ttk.Frame(self.body, padding=16)
         main.pack(fill="both", expand=True)
         header = ttk.Frame(main)
         header.pack(fill="x")

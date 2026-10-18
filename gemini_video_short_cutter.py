@@ -77,6 +77,7 @@ from gemini_full_video_editor.gemini_audio import transcribe_media  # noqa: E402
 from gemini_full_video_editor.gemini_client import GeminiJsonClient  # noqa: E402
 from gemini_full_video_editor.srt_utils import write_srt as write_generated_srt  # noqa: E402
 from gemini_full_video_editor.upload_dialog import items_from_short_plans, open_upload_dialog  # noqa: E402
+from gemini_full_video_editor.ui_fit import scroll_body  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SETTINGS_PATH = SCRIPT_DIR / "gemini_video_short_cutter.settings.json"
@@ -833,7 +834,7 @@ class ShortCutterApp:
         self.root.after(120, self._flush_events)
 
     def _build_ui(self) -> None:
-        main = ttk.Frame(self.root, padding=12)
+        main = ttk.Frame(scroll_body(self.root), padding=12)
         main.pack(fill="both", expand=True)
         main.columnconfigure(1, weight=1)
         main.rowconfigure(7, weight=1)
