@@ -90,6 +90,41 @@ Trong cửa sổ upload:
 Quota: project mới có 10.000 đơn vị/ngày, mỗi video tốn ~1.600 → khoảng **6 video/ngày**. Hết
 quota thì tool dừng và báo; muốn nhiều hơn phải xin tăng quota trong Google Cloud.
 
+## Thư viện video → Localize hàng loạt bằng TTS For Free → Title/Desc → YouTube
+
+Trong **Thư viện video**, chọn nhiều video (hoặc cả thư mục) → chuột phải `Localize bằng TTS For
+Free...` (hoặc nút `Localize (API)...`). Trong ô **Chờ localize** có nút `Localize bằng API...`:
+chạy các mục chưa xong (hoặc các dòng đang chọn), mỗi video dịch sang đúng ngôn ngữ đích đã đặt
+khi thêm vào danh sách.
+
+Cửa sổ Localize:
+
+- `API key`: key TTS For Free (ttsforfree.com → tài khoản → API key). Tự lấy key đã nhập ở tool
+  `Thêm giọng từ SRT vào video` / `Tự lên kịch bản + TTS`.
+- `Ngôn ngữ nguồn`: tự chọn theo ngôn ngữ thư viện nhận ra; `Ngôn ngữ đích`: thêm nhiều dòng, mỗi
+  ngôn ngữ một giọng (danh sách giọng dùng chung `Quản lý giọng...`). Mỗi video chỉ upload và
+  tách phụ đề 1 lần rồi dịch sang mọi ngôn ngữ.
+- `Thư mục đích` (mặc định `<thư mục thư viện>/localized`), mỗi ngôn ngữ một thư mục con:
+  `es/<tên video>-es.mp4` (video lồng tiếng), `es/<tên video>-es.srt` (phụ đề đã dịch),
+  `es/<tên video>-es.voice.mp3` (giọng mới, dùng cho YouTube multi-language audio) và phụ đề gốc
+  trong `es/_srt_goc/`.
+- `Ước tính credit` trước khi chạy; `Chạy song song` 1-5 video cùng lúc.
+- Job đã tạo được nhớ trong `<thư mục đích>/_localize_jobs.json`: bấm `Dừng` / đóng tool rồi bấm
+  `Bắt đầu localize` lại sẽ tải tiếp job đang chạy trên server, bỏ qua video đã có, không trừ
+  credit 2 lần. Job lỗi (vd hết credit) được tạo lại ở lần chạy sau.
+
+Xong: nếu thư mục đích nằm trong thư viện, bản mới được tự ghép với video gốc (cột `Có bản`,
+mục trong **Chờ localize** thành ✓). Bấm `Gửi sang Video → SRT + Title...` (hoặc tick `Xong thì
+tự mở Video → SRT + Title`): tool Video → SRT + Title/Desc/Thumbnail mở sẵn các video mới, dùng
+luôn SRT đã dịch (không tốn Gemini để nghe lại), ngôn ngữ title = ngôn ngữ của video. Bấm
+`Tạo title/desc/thumbnail` rồi `Upload YouTube...` như bình thường.
+
+Tool Video → SRT + Title cũng nhận đường dẫn trên dòng lệnh và có nút `Thêm thư mục...`:
+
+```powershell
+python gemini_video_meta.py "D:\videos\localized\es"
+```
+
 ## Video → SRT + Title/Desc/Thumbnail + nhạc nền hàng loạt
 
 Mở từ launcher hoặc chạy `python gemini_video_meta.py`.

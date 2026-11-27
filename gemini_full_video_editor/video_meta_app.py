@@ -4,6 +4,7 @@ import glob
 import json
 import os
 import queue
+import sys
 import threading
 import traceback
 from dataclasses import dataclass
@@ -39,6 +40,8 @@ MUSIC_TYPES = (
     ("Audio", "*.mp3 *.wav *.m4a *.aac *.flac *.ogg"),
     ("All files", "*.*"),
 )
+
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".flv"}
 
 TASK_SRT = "srt"
 TASK_META = "meta"
@@ -196,6 +199,7 @@ class VideoMetaWindow:
         actions = ttk.Frame(main)
         actions.grid(row=5, column=0, sticky="ew", pady=6)
         ttk.Button(actions, text="Thêm video...", command=self._add_videos).pack(side="left")
+        ttk.Button(actions, text="Thêm thư mục...", command=self._add_folder).pack(side="left", padx=(6, 0))
         ttk.Button(actions, text="Xóa đã chọn", command=self._remove_selected).pack(
             side="left", padx=(6, 0)
         )
@@ -407,14 +411,36 @@ class VideoMetaWindow:
         paths = filedialog.askopenfilenames(
             parent=self.window, title="Chọn video", filetypes=VIDEO_TYPES
         )
-        for raw in paths:
-            path = Path(raw).resolve()
+        self.add_paths([Path(raw) for raw in paths])
+
+    def _add_folder(self) -> None:
+        path = filedialog.askdirectory(parent=self.window, title="Chọn thư mục video")
+        if path:
+            added = self.add_paths([Path(path)])
+            self.status_var.set(f"Đã thêm {added} video từ thư mục.")
+
+    def add_paths(self, paths: list[Path]) -> int:
+        """Add video files; a folder adds the videos directly inside it. Returns how many were added."""
+        files: list[Path] = []
+        for path in paths:
+            if path.is_dir():
+                files += sorted(
+                    (p for p in path.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTS),
+                    key=lambda p: p.name.lower(),
+                )
+            elif path.is_file():
+                files.append(path)
+        added = 0
+        for raw in files:
+            path = raw.resolve()
             iid = str(path)
             if iid in self.items:
                 continue
             self.items[iid] = VideoItem(path=path)
             self.tree.insert("", "end", iid=iid, values=(str(path), "-", "-", "-"))
             self._load_existing(iid)
+            added += 1
+        return added
 
     def _load_existing(self, iid: str) -> None:
         """Pick up SRT / metadata files from a previous run."""
@@ -784,7 +810,20 @@ class VideoMetaWindow:
         self.window.destroy()
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    """Video / folder paths on the command line are added to the list right away (the library's
+    "Localize bằng TTS For Free" opens this tool that way): their SRT (already translated) is
+    next to each video, so only "Tạo title/desc/thumbnail" is needed, written in the video's
+    language and saved next to the video."""
+    paths = [Path(arg) for arg in (sys.argv[1:] if argv is None else argv) if arg.strip()]
     root = tk.Tk()
-    VideoMetaWindow(root)
+    window = VideoMetaWindow(root)
+    if paths:
+        window.output_dir_var.set("")
+        window.language_var.set(LANGUAGE_AUTO)
+        added = window.add_paths(paths)
+        window.status_var.set(
+            f"Đã thêm {added} video đã localize: SRT đã dịch nằm cạnh video, bấm Tạo title/desc/thumbnail "
+            "rồi Upload YouTube."
+        )
     root.mainloop()

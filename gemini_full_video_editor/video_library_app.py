@@ -19,6 +19,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import tiktok_upload
+from .localize_dialog import LocalizeDialog, SourceVideo
 from .settings import SettingsStore
 from .ui_fit import scroll_body
 from .upload_dialog import items_from_meta, open_upload_dialog, read_meta_json
@@ -247,6 +248,7 @@ class VideoLibraryWindow:
         self.menu.add_separator()
         self.menu.add_command(label="Upload video đã chọn...", command=self._upload)
         self.menu.add_separator()
+        self.menu.add_command(label="Localize bằng TTS For Free...", command=self._localize_selected)
         self.menu.add_command(label="Thêm vào Chờ localize", command=lambda: self._add_to_queue(QUEUE_LOCALIZE))
         self.menu.add_command(label="Thêm vào Chờ tạo short", command=lambda: self._add_to_queue(QUEUE_SHORTS))
         ttk.Label(
@@ -325,6 +327,7 @@ class VideoLibraryWindow:
         actions.grid(row=5, column=0, sticky="ew", pady=(8, 0))
         ttk.Button(actions, text="Upload video đã chọn...", command=self._upload).pack(side="left")
         ttk.Button(actions, text="Copy đường dẫn", command=self._copy_paths).pack(side="left", padx=(6, 0))
+        ttk.Button(actions, text="Localize (API)...", command=self._localize_selected).pack(side="left", padx=(6, 0))
         return frame
 
     def _fill_filter_values(self) -> None:
@@ -789,6 +792,10 @@ class VideoLibraryWindow:
             ttk.Button(buttons, text="Copy file ra thư mục...", command=lambda n=name: self._export_queued(n)).pack(
                 side="left", padx=(4, 0)
             )
+            if name == QUEUE_LOCALIZE:
+                ttk.Button(buttons, text="Localize bằng API...", command=self._localize_queued).pack(
+                    side="left", padx=(4, 0)
+                )
             self.queue_boxes[name] = box
             self.queue_lists[name] = listbox
         ttk.Label(
@@ -1063,6 +1070,70 @@ class VideoLibraryWindow:
         self.window.clipboard_clear()
         self.window.clipboard_append("\n".join(str(entry.path) for entry in entries))
         self.status_var.set(f"Đã copy {len(entries)} đường dẫn.")
+
+    # ---------- localize with the TTS For Free API ----------
+    def _localize_selected(self) -> None:
+        entries = self._selected()
+        if not entries:
+            messagebox.showinfo("Chưa chọn video", "Chọn video (hoặc thư mục) cần localize trong bảng.", parent=self.window)
+            return
+        self._open_localize([SourceVideo(e.path, e.language, e.duration, None, e.rel) for e in entries])
+
+    def _localize_queued(self) -> None:
+        """Waiting items of "Chờ localize" (picked rows, else every item not done), each with its target."""
+        if not self.library:
+            return
+        items = self.library.queue(QUEUE_LOCALIZE)
+        indexes = self._queued_indexes(QUEUE_LOCALIZE)
+        if not indexes:
+            indexes = [
+                i for i in self.queue_rows.get(QUEUE_LOCALIZE, [])
+                if not self.library.queue_done(QUEUE_LOCALIZE, items[i])
+            ]
+        videos: dict[str, SourceVideo] = {}
+        for index in indexes:
+            item = items[index]
+            entry = self.library.entries.get(item["rel"])
+            if entry is None:
+                continue
+            video = videos.setdefault(entry.rel, SourceVideo(entry.path, entry.language, entry.duration, set(), entry.rel))
+            assert video.only is not None
+            video.only.add(item.get("target", DEFAULT_TARGET).lower())
+        if not videos:
+            self.status_var.set("Chờ localize không còn video nào chưa xong.")
+            return
+        self._open_localize(list(videos.values()))
+
+    def _open_localize(self, videos: list[SourceVideo]) -> None:
+        default = str(self.library.root / "localized") if self.library else ""
+        LocalizeDialog(self.window, videos, on_done=self._localized, default_output=default)
+
+    def _localized(self, results: list[tuple[SourceVideo, str, Path]]) -> None:
+        """Link every new language version with its source (when it was saved inside the library
+        folder), set its language, then rescan so the table and "Chờ localize" show it."""
+        library = self.library
+        if library is None:
+            return
+        root = library.root.resolve()
+        linked = 0
+        for video, language, path in results:
+            try:
+                rel = path.resolve().relative_to(root).as_posix()
+            except ValueError:
+                continue
+            if not video.rel:
+                continue
+            library.set_field([rel], "language", language)
+            library.link([video.rel, rel])
+            linked += 1
+        self._scan_note = (
+            f"Localize xong {len(results)} video" + (f", đã ghép {linked} bản ngôn ngữ vào thư viện." if linked else ".")
+        )
+        if linked:
+            self._start_scan()
+        else:
+            self.status_var.set(self._scan_note + " (Thư mục đích nằm ngoài thư viện nên không tự ghép.)")
+            self._scan_note = ""
 
     def _upload(self) -> None:
         entries = self._selected()
