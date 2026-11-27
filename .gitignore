@@ -76,3 +76,16 @@ youtube_tokens/
 youtube_accounts.json
 api_keys.json
 api_keys.json.tmp
+
+# X (Twitter) login: app keys and per-account tokens
+x_app.local.json
+x_accounts.json
+x_tokens/
+
+# TikTok login: app keys and per-account tokens
+tiktok_app.local.json
+tiktok_accounts.json
+tiktok_tokens/
+
+# YouTube: list of OAuth client JSON files (local paths) per Google Cloud project
+youtube_clients.json

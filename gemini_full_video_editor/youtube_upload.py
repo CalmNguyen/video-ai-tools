@@ -17,16 +17,18 @@ Quota: a new project has 10,000 units/day and one upload costs about 1,600, so r
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 try:
+    from google.auth.exceptions import TransportError
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
@@ -45,6 +47,10 @@ LEGACY_TOKEN_PATH = PACKAGE_ROOT / "youtube_token.json"
 LEGACY_ID = "legacy"
 SETTINGS_PATH = PACKAGE_ROOT / "youtube_upload.settings.json"
 HISTORY_PATH = PACKAGE_ROOT / "youtube_upload.history.json"
+# OAuth client JSON files (one per Google Cloud project = its own daily quota) with a note.
+CLIENTS_PATH = PACKAGE_ROOT / "youtube_clients.json"
+# Default quota 10,000 units/day, an upload costs ~1,600.
+UPLOADS_PER_DAY = 6
 SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
     # Playlists and custom thumbnails.
@@ -69,6 +75,32 @@ CATEGORIES = {
     "20": "Trò chơi",
     "25": "Tin tức & Chính trị",
     "1": "Phim & Hoạt hình",
+}
+# Video language (snippet.defaultLanguage + defaultAudioLanguage); native names, no translation needed.
+NO_LANGUAGE = "(không đặt)"
+VIDEO_LANGUAGES = {
+    "": NO_LANGUAGE,
+    "vi": "Tiếng Việt (vi)",
+    "en": "English (en)",
+    "es": "Español (es)",
+    "es-419": "Español Latinoamérica (es-419)",
+    "pt": "Português (pt)",
+    "pt-BR": "Português Brasil (pt-BR)",
+    "fr": "Français (fr)",
+    "de": "Deutsch (de)",
+    "it": "Italiano (it)",
+    "ru": "Русский (ru)",
+    "id": "Bahasa Indonesia (id)",
+    "ms": "Bahasa Melayu (ms)",
+    "fil": "Filipino (fil)",
+    "th": "ไทย (th)",
+    "ja": "日本語 (ja)",
+    "ko": "한국어 (ko)",
+    "zh-CN": "中文简体 (zh-CN)",
+    "zh-TW": "中文繁體 (zh-TW)",
+    "hi": "हिन्दी (hi)",
+    "ar": "العربية (ar)",
+    "tr": "Türkçe (tr)",
 }
 TITLE_LIMIT = 100
 DESCRIPTION_LIMIT_BYTES = 5000
@@ -120,11 +152,20 @@ class UploadItem:
     description: str = ""
     tags: list[str] = field(default_factory=list)
     thumbnail: Path | None = None
+    # Image prompt written by Gemini with the metadata; used by "Tạo thumbnail AI".
+    thumbnail_prompt: str = ""
     selected: bool = True
     status: str = "-"
     video_id: str = ""
     # RFC 3339 publish time of this video (batch schedule); empty = publish as set.
     publish_at: str = ""
+    # X (Twitter): post text (empty = title + hashtags), id of the post once done.
+    x_text: str = ""
+    x_post_id: str = ""
+    x_status: str = "-"
+    # TikTok: id of the draft sent to the TikTok inbox.
+    tiktok_publish_id: str = ""
+    tiktok_status: str = "-"
 
 
 @dataclass(frozen=True)
@@ -152,15 +193,123 @@ class Account:
     channel_id: str
     channel: str
     note: str = ""
-    # OAuth client used to log in (each Google Cloud project has its own daily quota).
+    # OAuth client used last (each Google Cloud project has its own daily quota).
     client_secret: str = ""
 
     @property
     def token_path(self) -> Path:
+        """Token of the first login (before one token per project)."""
         return TOKENS_DIR / f"{self.channel_id}.json"
+
+    def token_for(self, client: "OAuthClient | None") -> Path:
+        """A Google token only works with the project that issued it: one per channel + project."""
+        if client is None or not client.key:
+            return self.token_path
+        path = TOKENS_DIR / f"{self.channel_id}__{client.key}.json"
+        legacy = self.token_path
+        if not path.is_file() and legacy.is_file() and same_client(self.client_secret, client.path):
+            legacy.replace(path)  # the old single token belongs to the project it was made with
+        return path
+
+    def has_token(self, client: "OAuthClient | None") -> bool:
+        return self.token_for(client).is_file()
 
     def label(self) -> str:
         return f"{self.channel} — {self.note}" if self.note else self.channel
+
+
+@dataclass
+class OAuthClient:
+    path: str
+    note: str = ""
+
+    @property
+    def client_id(self) -> str:
+        try:
+            data = json.loads(Path(self.path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ""
+        if not isinstance(data, dict):
+            return ""
+        section = data.get("installed") or data.get("web") or {}
+        return str(section.get("client_id", "")) if isinstance(section, dict) else ""
+
+    @property
+    def key(self) -> str:
+        client_id = self.client_id
+        return hashlib.sha1(client_id.encode()).hexdigest()[:10] if client_id else ""
+
+    @property
+    def project(self) -> str:
+        """Project number at the start of the client id (601216102522-...)."""
+        return self.client_id.split("-", 1)[0]
+
+    def label(self) -> str:
+        name = self.note or Path(self.path).stem
+        used = uploads_today(self.client_id)
+        return f"{name} · project {self.project or '?'} · hôm nay {used}/{UPLOADS_PER_DAY} video"
+
+
+def same_client(path_a: str, path_b: str) -> bool:
+    if not path_a or not path_b:
+        return False
+    a, b = OAuthClient(path_a).client_id, OAuthClient(path_b).client_id
+    return bool(a) and a == b
+
+
+def load_clients(extra_paths: list[str] | None = None) -> list[OAuthClient]:
+    """Saved projects, plus the JSON files already used before the list existed."""
+    try:
+        raw = json.loads(CLIENTS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = []
+    clients = [
+        OAuthClient(str(item.get("path", "")), str(item.get("note", "")))
+        for item in raw if isinstance(item, dict) and item.get("path")
+    ] if isinstance(raw, list) else []
+    known = {c.client_id for c in clients if c.client_id}
+    added = False
+    for path in extra_paths or []:
+        client = OAuthClient(path.strip().strip('"'))
+        if client.client_id and client.client_id not in known:
+            clients.append(client)
+            known.add(client.client_id)
+            added = True
+    if added:
+        save_clients(clients)
+    return clients
+
+
+def save_clients(clients: list[OAuthClient]) -> None:
+    write_json(CLIENTS_PATH, [{"path": c.path, "note": c.note} for c in clients])
+
+
+def _pacific() -> Any:
+    """YouTube quota resets at midnight Pacific time."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        return ZoneInfo("America/Los_Angeles")
+    except Exception:  # no tz database on this Windows: standard time is close enough
+        return timezone(timedelta(hours=-8))
+
+
+def uploads_today(client_id: str) -> int:
+    """Videos this tool uploaded with the project since the last quota reset."""
+    if not client_id:
+        return 0
+    zone = _pacific()
+    today = datetime.now(zone).date().isoformat()
+    count = 0
+    for entry in load_history().values():
+        if not isinstance(entry, dict) or entry.get("client_id") != client_id:
+            continue
+        try:
+            when = datetime.fromisoformat(str(entry.get("uploaded_at", ""))).astimezone(zone)
+        except ValueError:
+            continue
+        count += when.date().isoformat() == today
+    return count
 
 
 def load_accounts() -> list[Account]:
@@ -200,11 +349,13 @@ def sync_account(account: Account, uploader: "YouTubeUploader", accounts: list[A
     """After a login: store the real channel id/name (the legacy token had neither)."""
     if uploader.channel_id and uploader.channel_id != account.channel_id:
         duplicate = next((a for a in accounts if a.channel_id == uploader.channel_id and a is not account), None)
-        old_token = account.token_path
+        old_token = uploader.token_path
+        old_id = account.channel_id
         account.channel_id = uploader.channel_id
-        if old_token.is_file():
-            old_token.replace(account.token_path)
-        uploader.token_path = account.token_path
+        new_token = old_token.with_name(old_token.name.replace(old_id, account.channel_id, 1))
+        if old_token.is_file() and old_token != new_token:
+            old_token.replace(new_token)
+        uploader.token_path = new_token
         if duplicate:
             account.note = account.note or duplicate.note
             accounts.remove(duplicate)
@@ -223,15 +374,19 @@ def add_account(client_secret: Path, accounts: list[Account], logger: Callable[[
     if account is None:
         account = Account(uploader.channel_id, uploader.channel_title)
         accounts.append(account)
+    client = OAuthClient(str(client_secret))
+    target = account.token_for(client)
     account.client_secret = str(client_secret)
-    uploader.token_path.replace(account.token_path)
-    uploader.token_path = account.token_path
+    uploader.token_path.replace(target)
+    uploader.token_path = target
     sync_account(account, uploader, accounts)
     return account, uploader
 
 
 def remove_account(account: Account, accounts: list[Account]) -> None:
     account.token_path.unlink(missing_ok=True)
+    for token in TOKENS_DIR.glob(f"{account.channel_id}__*.json"):
+        token.unlink(missing_ok=True)
     if account in accounts:
         accounts.remove(account)
     save_accounts(accounts)
@@ -255,7 +410,13 @@ def file_key(path: Path) -> str:
 
 
 def remember_upload(
-    path: Path, video_id: str, title: str, channel: str, channel_id: str = "", publish_at: str = ""
+    path: Path,
+    video_id: str,
+    title: str,
+    channel: str,
+    channel_id: str = "",
+    publish_at: str = "",
+    client_id: str = "",
 ) -> None:
     history = load_history()
     history[file_key(path)] = {
@@ -264,6 +425,7 @@ def remember_upload(
         "channel": channel,
         "channel_id": channel_id,
         "publish_at": publish_at,
+        "client_id": client_id,
         "uploaded_at": datetime.now().isoformat(timespec="seconds"),
     }
     write_json(HISTORY_PATH, history)
@@ -300,6 +462,8 @@ class YouTubeUploader:
         if creds and creds.expired and creds.refresh_token:
             try:
                 creds.refresh(Request())
+            except TransportError as exc:
+                raise OSError(f"Không kết nối được tới Google: {exc}") from None
             except Exception:
                 creds = None
         if not creds or not creds.valid:
@@ -395,11 +559,9 @@ class YouTubeUploader:
         warnings: list[str] = []
         if item.thumbnail and item.thumbnail.is_file():
             try:
-                self.service.thumbnails().set(
-                    videoId=video_id, media_body=MediaFileUpload(str(item.thumbnail))
-                ).execute()
-            except HttpError as exc:
-                warnings.append("thumbnail: " + self._explain(exc))
+                self.set_thumbnail(video_id, item.thumbnail, wait_for_processing=True, cancel_event=cancel_event)
+            except Exception as exc:
+                warnings.append("thumbnail: " + (self._explain(exc) if isinstance(exc, HttpError) else str(exc)))
         if options.playlist_id:
             try:
                 self.service.playlistItems().insert(
@@ -414,6 +576,114 @@ class YouTubeUploader:
             except HttpError as exc:
                 warnings.append("playlist: " + self._explain(exc))
         return video_id, warnings
+
+    def set_thumbnail(
+        self,
+        video_id: str,
+        image_path: Path,
+        *,
+        wait_for_processing: bool = False,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
+        """Set a video's custom thumbnail; Shorts require completed processing first."""
+        if wait_for_processing:
+            deadline = time.monotonic() + 15 * 60
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Stopped by user.")
+                response = self.service.videos().list(
+                    part="processingDetails", id=video_id
+                ).execute()
+                videos = response.get("items") or []
+                if not videos:
+                    raise RuntimeError(f"Không tìm thấy video {video_id} để kiểm tra trạng thái xử lý.")
+                status = str(videos[0].get("processingDetails", {}).get("processingStatus", ""))
+                if status == "succeeded":
+                    break
+                if status == "failed":
+                    raise RuntimeError("YouTube báo xử lý video thất bại; chưa thể đặt thumbnail.")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Video vẫn đang được YouTube xử lý sau 15 phút.")
+                if cancel_event is not None:
+                    if cancel_event.wait(10):
+                        raise InterruptedError("Stopped by user.")
+                else:
+                    time.sleep(10)
+        self.service.thumbnails().set(
+            videoId=video_id, media_body=MediaFileUpload(str(image_path), mimetype="image/jpeg")
+        ).execute()
+
+    def video_metadata(self, video_id: str) -> tuple[str, str]:
+        """Return the current title and description stored on the selected channel."""
+        response = self.service.videos().list(part="snippet", id=video_id).execute()
+        videos = response.get("items") or []
+        if not videos:
+            raise RuntimeError(f"Không tìm thấy video {video_id} trên kênh đã chọn.")
+        snippet = videos[0].get("snippet", {})
+        return str(snippet.get("title", "")), str(snippet.get("description", ""))
+
+    def channel_videos(self) -> list[dict[str, Any]]:
+        """List videos on the authenticated channel, newest first."""
+        channels = self.service.channels().list(part="contentDetails", mine=True).execute().get("items") or []
+        if not channels:
+            raise RuntimeError("Không tìm thấy kênh YouTube đang đăng nhập.")
+        uploads_id = channels[0].get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads", "")
+        if not uploads_id:
+            raise RuntimeError("Không lấy được playlist video đã tải lên của kênh.")
+        ids: list[str] = []
+        token = None
+        while True:
+            page = self.service.playlistItems().list(
+                part="contentDetails", playlistId=uploads_id, maxResults=50, pageToken=token
+            ).execute()
+            ids.extend(
+                str(row.get("contentDetails", {}).get("videoId", ""))
+                for row in page.get("items", [])
+                if row.get("contentDetails", {}).get("videoId")
+            )
+            token = page.get("nextPageToken")
+            if not token:
+                break
+        # Scheduled/private uploads can be missing from the uploads playlist on some
+        # channels. Include the authenticated channel's own search results as well.
+        token = None
+        while True:
+            page = self.service.search().list(
+                part="id", forMine=True, type="video", order="date", maxResults=50, pageToken=token
+            ).execute()
+            ids.extend(
+                str(row.get("id", {}).get("videoId", ""))
+                for row in page.get("items", [])
+                if row.get("id", {}).get("videoId")
+            )
+            token = page.get("nextPageToken")
+            if not token:
+                break
+        ids = list(dict.fromkeys(ids))
+        videos: list[dict[str, Any]] = []
+        for start in range(0, len(ids), 50):
+            page = self.service.videos().list(
+                part="snippet,fileDetails,status", id=",".join(ids[start : start + 50])
+            ).execute()
+            for row in page.get("items", []):
+                snippet = row.get("snippet", {})
+                status = row.get("status", {})
+                streams = row.get("fileDetails", {}).get("videoStreams", [])
+                width = max((int(stream.get("width", 0) or 0) for stream in streams), default=0)
+                height = max((int(stream.get("height", 0) or 0) for stream in streams), default=0)
+                thumbs = snippet.get("thumbnails", {})
+                thumb = thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {}
+                videos.append({
+                    "video_id": str(row.get("id", "")),
+                    "title": str(snippet.get("title", "")),
+                    "description": str(snippet.get("description", "")),
+                    "published_at": str(status.get("publishAt") or snippet.get("publishedAt", "")),
+                    "vertical": height > width > 0,
+                    "thumbnail_url": str(thumb.get("url", "")),
+                    "privacy_status": str(status.get("privacyStatus", "")),
+                    "scheduled": bool(status.get("publishAt")),
+                })
+        return videos
 
     @staticmethod
     def _backoff(attempt: int, cancel_event: threading.Event | None) -> None:

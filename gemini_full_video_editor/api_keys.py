@@ -163,7 +163,7 @@ def refresh_pickers() -> None:
 class KeyManager:
     def __init__(self, parent: tk.Misc, provider: str = "gemini"):
         self.window = tk.Toplevel(parent)
-        self.window.title("Quản lý Gemini API key")
+        self.window.title("Quản lý fal.ai API key" if provider == "fal" else "Quản lý Gemini API key")
         self.window.geometry("700x440")
         self.window.transient(parent)
         self.provider = provider

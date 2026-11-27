@@ -5,6 +5,7 @@ import json
 import os
 import queue
 import threading
+import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from .api_keys import KeyPicker
+from .voices import VoicePicker, ensure_voices
 from .ui_fit import scroll_body
 from .gemini_audio import transcribe_media
 from .gemini_client import GeminiJsonClient
@@ -88,6 +90,11 @@ MUSIC_TYPES = (
 )
 MAX_VOICE_HISTORY = 20
 PARALLEL_PARTS = 3
+# Shorts / videos made side by side: script, TTS For Free voice and title run in parallel;
+# at most RENDER_SLOTS ffmpeg renders at once so the machine stays usable.
+DEFAULT_PARALLEL_JOBS = 3
+MAX_PARALLEL_JOBS = 6
+RENDER_SLOTS = 2
 SCRIPT_FILE = "script.json"
 STEP_GROUP = "group"
 STEP_SCRIPT = "script"
@@ -158,6 +165,30 @@ class Project:
                 if isinstance(item, list) and len(item) == 3
             ],
         )
+
+
+class _JobCancel:
+    """Stop flag of one job run in parallel: set by Stop (the whole run) or by the job's own
+    failure (e.g. a failed encode stops its other encodes, not the other jobs)."""
+
+    def __init__(self, parent: threading.Event):
+        self.parent = parent
+        self.own = threading.Event()
+
+    def is_set(self) -> bool:
+        return self.parent.is_set() or self.own.is_set()
+
+    def set(self) -> None:
+        self.own.set()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        end = None if timeout is None else time.monotonic() + timeout
+        while not self.is_set():
+            left = 0.2 if end is None else min(0.2, end - time.monotonic())
+            if left <= 0:
+                return False
+            self.parent.wait(left)
+        return True
 
 
 @dataclass
@@ -233,6 +264,13 @@ class LongVideoWindow:
         self.auto_srt_var = tk.BooleanVar(value=True)
         self.srt_dir_var = tk.StringVar()
         self.meta_var = tk.BooleanVar(value=True)
+        self.parallel_var = tk.StringVar(value=str(DEFAULT_PARALLEL_JOBS))
+        # Per worker thread: the job's stop flag and id (progress of parallel jobs).
+        self._local = threading.local()
+        self._progress_lock = threading.Lock()
+        self._progress_parts: dict[str, float] = {}
+        self._progress_total = 1
+        self._render_slots = threading.Semaphore(RENDER_SLOTS)
         # TTS For Free
         self.tts_key_var = tk.StringVar()
         self.remember_tts_var = tk.BooleanVar(value=False)
@@ -352,6 +390,8 @@ class LongVideoWindow:
         ttk.Checkbutton(row2, text="Tạo title/desc/thumbnail", variable=self.meta_var).pack(
             side="left", padx=(12, 0)
         )
+        ttk.Label(row2, text="Chạy song song").pack(side="left", padx=(12, 4))
+        ttk.Spinbox(row2, from_=1, to=MAX_PARALLEL_JOBS, textvariable=self.parallel_var, width=3).pack(side="left")
 
     def _build_tts(self, main: ttk.Frame) -> None:
         box = ttk.LabelFrame(main, text="TTS For Free (giọng đọc mới)", padding=6)
@@ -364,8 +404,8 @@ class LongVideoWindow:
         ttk.Label(box, text="Endpoint").grid(row=0, column=3, sticky="e", padx=(0, 8))
         ttk.Entry(box, textvariable=self.endpoint_var).grid(row=0, column=4, sticky="ew")
         ttk.Label(box, text="Giọng (voice)").grid(row=1, column=0, sticky="w", pady=(6, 0))
-        self.voice_combo = ttk.Combobox(box, textvariable=self.voice_var)
-        self.voice_combo.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(6, 0))
+        self.voice_picker = VoicePicker(box, self.voice_var)
+        self.voice_picker.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(6, 0))
         rates = ttk.Frame(box)
         rates.grid(row=1, column=3, columnspan=2, sticky="w", padx=(8, 0), pady=(6, 0))
         ttk.Label(rates, text="Tốc độ tự khớp").pack(side="left")
@@ -378,7 +418,7 @@ class LongVideoWindow:
         ).pack(side="left", padx=(12, 0))
         ttk.Label(
             box,
-            text="Dán voice id hoặc token v1:... (danh sách thả xuống = các giọng đã dùng ở mọi tool).",
+            text="Chọn giọng theo ngôn ngữ/ghi chú; thêm giọng mới hoặc ghi chú cho giọng cũ trong 'Quản lý giọng...' (dùng chung mọi tool).",
         ).grid(row=2, column=0, columnspan=5, sticky="w", pady=(4, 0))
 
     def _build_render(self, main: ttk.Frame) -> None:
@@ -459,6 +499,8 @@ class LongVideoWindow:
         ttk.Button(bar, text="Xóa đã chọn", command=self._remove_selected).pack(side="left", padx=(6, 0))
         ttk.Button(bar, text="Xóa hết", command=self._clear).pack(side="left", padx=(6, 0))
         ttk.Button(bar, text="Nạp lại SRT", command=self._reload_srts).pack(side="left", padx=(6, 0))
+        self.fetch_srt_button = ttk.Button(bar, text="Gemini lấy SRT thiếu", command=self._fetch_srts)
+        self.fetch_srt_button.pack(side="left", padx=(6, 0))
         group_box = ttk.LabelFrame(
             frame, text=self.T["step1_prompt"], padding=4
         )
@@ -602,7 +644,9 @@ class LongVideoWindow:
             if isinstance(job, dict):
                 voices.append(str(job.get("voice", "")))
         self.voice_history = list(dict.fromkeys(v.strip() for v in voices if v.strip()))[:MAX_VOICE_HISTORY]
-        self.voice_combo.configure(values=self.voice_history)
+        # Voices used before the shared list existed join it (without a note yet).
+        ensure_voices(self.voice_history)
+        self.voice_picker.reload()
         self.voice_var.set(str(data.get("voice", "")) or (self.voice_history[0] if self.voice_history else ""))
 
         for key, var in (
@@ -624,6 +668,7 @@ class LongVideoWindow:
             ("noise_db", self.noise_var),
             ("music_path", self.music_path_var),
             ("music_volume", self.music_volume_var),
+            ("parallel_jobs", self.parallel_var),
         ):
             value = data.get(key)
             if value not in (None, ""):
@@ -660,7 +705,6 @@ class LongVideoWindow:
         if voice:
             self.voice_history = [voice] + [v for v in self.voice_history if v != voice]
             self.voice_history = self.voice_history[:MAX_VOICE_HISTORY]
-            self.voice_combo.configure(values=self.voice_history)
         remember_gemini = self.remember_gemini_var.get()
         remember_tts = self.remember_tts_var.get()
         self.settings.save(
@@ -674,6 +718,7 @@ class LongVideoWindow:
                 "auto_srt": self.auto_srt_var.get(),
                 "srt_dir": self.srt_dir_var.get().strip(),
                 "meta": self.meta_var.get(),
+                "parallel_jobs": self._parallel_jobs(),
                 "endpoint": self.endpoint_var.get().strip(),
                 "voice": voice,
                 "voice_history": self.voice_history,
@@ -834,9 +879,48 @@ class LongVideoWindow:
         self._renumber()
 
     def _reload_srts(self) -> None:
+        """Only looks for .srt files on disk again (instant); Gemini is not called here."""
         for item in self.items.values():
             self._find_srt(item)
         self._renumber()
+        missing = sum(1 for item in self.items.values() if item.srt_path is None)
+        found = len(self.items) - missing
+        self.status_var.set(
+            f"Đã nạp lại SRT: {found}/{len(self.items)} video có SRT"
+            + (f", {missing} thiếu → bấm 'Gemini lấy SRT thiếu'." if missing else ".")
+        )
+
+    def _fetch_srts(self) -> None:
+        """Transcribe every video still without an SRT now, without running the other steps."""
+        if self._busy():
+            return
+        self._reload_srts()
+        paths = [self.items[iid].path for iid in self.tree.get_children() if self.items[iid].srt_path is None]
+        if not paths:
+            messagebox.showinfo("Đủ SRT", "Video nào cũng đã có SRT.", parent=self.window)
+            return
+        try:
+            config: dict[str, Any] = {"out_dir": self._out_dir(), **self._gemini_config()}
+        except ValueError as exc:
+            messagebox.showerror("Chưa chạy được", str(exc), parent=self.window)
+            return
+        items = {str(self.items[iid].path): self.items[iid] for iid in self.tree.get_children()}
+        self.status_var.set(f"Bắt đầu lấy SRT cho {len(paths)} video...")
+        self.cancel_event.clear()
+        self._set_busy(True)
+
+        def run() -> None:
+            try:
+                self._ensure_srts(paths, items, config)
+                self.events.put(("done", f"Đã lấy SRT xong {len(paths)} video."))
+            except InterruptedError:
+                self.events.put(("stopped", None))
+            except Exception as exc:
+                traceback.print_exc()
+                self.events.put(("error", str(exc)))
+
+        self.worker = threading.Thread(target=run, daemon=True)
+        self.worker.start()
 
     def _sources(self, paths: list[Path] | None = None, *, with_cues: bool = False) -> list[SourceVideo]:
         """Sources keyed V1, V2... by list position; `paths` picks a group (in its own order)."""
@@ -1139,7 +1223,7 @@ class LongVideoWindow:
         try:
             if not self.tree.get_children():
                 raise ValueError("Thêm video nguồn trước.")
-            config: dict[str, Any] = {"out_dir": self._out_dir()}
+            config: dict[str, Any] = {"out_dir": self._out_dir(), "parallel": self._parallel_jobs()}
             if STEP_GROUP in steps or STEP_SCRIPT in steps:
                 config.update(self._gemini_config())
             if STEP_RENDER in steps:
@@ -1216,19 +1300,22 @@ class LongVideoWindow:
                 if STEP_SCRIPT not in steps:
                     self.events.put(("done", self.T["step1_done"].format(count=len(jobs))))
                     return
-            for position, job in enumerate(jobs, start=1):
-                prefix = f"[{position}/{len(jobs)}] {job.name}: "
-                try:
-                    if STEP_SCRIPT in steps:
-                        self._write_script(job, items, config, prefix)
-                    if STEP_RENDER in steps:
-                        self._render(job, all_sources, config, prefix)
-                except InterruptedError:
-                    raise
-                except Exception as exc:
-                    failed += 1
-                    traceback.print_exc()
-                    self.events.put(("project", (job.pid, {"status": f"Lỗi: {exc}"})))
+            if STEP_SCRIPT in steps:
+                # Missing SRTs first, once: parallel jobs must not transcribe the same video twice.
+                self._ensure_srts([path for job in jobs for path in job.videos], items, config)
+            workers = max(1, min(int(config.get("parallel", 1)), len(jobs)))
+            self._progress_parts = {}
+            self._progress_total = max(1, len(jobs))
+            if workers > 1:
+                self._log(f"Chạy song song {workers} {self.T['item']} một lúc ({len(jobs)} {self.T['item']})...")
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [
+                    pool.submit(self._run_job, position, len(jobs), job, steps, items, all_sources, config)
+                    for position, job in enumerate(jobs, start=1)
+                ]
+                # Stop: the first InterruptedError comes out here after every job has ended.
+                results = [future.result() for future in futures]
+            failed = results.count(False)
             item = self.T["item"]
             note = f" {failed} {item} lỗi (xem cột Trạng thái)." if failed else ""
             self.events.put(("done", f"Xong {len(jobs)} {item}.{note}"))
@@ -1237,6 +1324,63 @@ class LongVideoWindow:
         except Exception as exc:
             traceback.print_exc()
             self.events.put(("error", str(exc)))
+
+    def _run_job(
+        self,
+        position: int,
+        total: int,
+        job: Job,
+        steps: tuple[str, ...],
+        items: dict[str, VideoItem],
+        all_sources: list[SourceVideo],
+        config: dict[str, Any],
+    ) -> bool:
+        """One job in a worker thread. False = failed (the others go on)."""
+        if self.cancel_event.is_set():
+            raise InterruptedError("Stopped by user.")
+        prefix = f"[{position}/{total}] {job.name}: "
+        cancel = _JobCancel(self.cancel_event)
+        self._local.cancel, self._local.pid = cancel, job.pid
+        try:
+            if STEP_SCRIPT in steps:
+                self._write_script(job, items, config, prefix)
+            if STEP_RENDER in steps:
+                self._render(job, all_sources, config, prefix)
+            return True
+        except InterruptedError:
+            if self.cancel_event.is_set():
+                raise
+            # Stopped by its own failure (cancel.own): reported as an error of this job only.
+            self.events.put(("project", (job.pid, {"status": "Lỗi: dừng vì một đoạn video lỗi"})))
+            return False
+        except Exception as exc:
+            traceback.print_exc()
+            self.events.put(("project", (job.pid, {"status": f"Lỗi: {exc}"})))
+            return False
+        finally:
+            self._job_progress(100)
+            self._local.cancel = self._local.pid = None
+
+    def _job_cancel(self) -> Any:
+        """Stop flag of the job running in this thread (the window's one outside jobs)."""
+        return getattr(self._local, "cancel", None) or self.cancel_event
+
+    def _job_progress(self, value: float) -> None:
+        """value 0-100 for the job of this thread; the bar shows the average of all jobs."""
+        pid = getattr(self._local, "pid", None)
+        if pid is None:
+            self.events.put(("progress", value))
+            return
+        with self._progress_lock:
+            self._progress_parts[pid] = value
+            overall = sum(self._progress_parts.values()) / self._progress_total
+        self.events.put(("progress", overall))
+
+    def _parallel_jobs(self) -> int:
+        try:
+            return max(1, min(MAX_PARALLEL_JOBS, int(self.parallel_var.get())))
+        except (TypeError, ValueError):
+            return DEFAULT_PARALLEL_JOBS
 
     def _log(self, message: str) -> None:
         self.events.put(("status", message))
@@ -1252,6 +1396,8 @@ class LongVideoWindow:
             if not item.has_audio:
                 raise RuntimeError(f"{item.path.name} không có SRT và không có tiếng để lấy SRT.")
             self._log(f"Gemini lấy SRT {position}/{len(missing)}: {item.path.name}")
+            self.events.put(("progress", (position - 1) / len(missing) * 100))
+            self.events.put(("srt", (str(item.path), None, "Đang lấy SRT...")))
             cues = transcribe_media(client, item.path, item.duration, work_dir, self._log, self.cancel_event)
             folder = Path(config["srt_dir"]) if config["srt_dir"] else item.path.parent
             folder.mkdir(parents=True, exist_ok=True)
@@ -1259,6 +1405,7 @@ class LongVideoWindow:
             write_srt(cues, srt_path)
             item.srt_path = srt_path
             self.events.put(("srt", (str(item.path), srt_path, f"{len(cues)} cue (mới lấy)")))
+            self.events.put(("progress", position / len(missing) * 100))
 
     @staticmethod
     def _with_cues(sources: list[SourceVideo], items: dict[str, VideoItem]) -> list[SourceVideo]:
@@ -1312,7 +1459,7 @@ class LongVideoWindow:
         if not sources:
             raise RuntimeError("Các video trong nhóm đều không có SRT.")
         status("Gemini đang viết kịch bản...")
-        client = GeminiJsonClient(config["gemini_key"], config["script_model"], self._log, self.cancel_event)
+        client = GeminiJsonClient(config["gemini_key"], config["script_model"], self._log, self._job_cancel())
         script = self._generate_script(client, job, sources, config)
         job.script_text = json.dumps(script.to_dict(sources), ensure_ascii=False, indent=2)
         work_dir = config["out_dir"] / f"{job.file_name}_work"
@@ -1348,64 +1495,67 @@ class LongVideoWindow:
         # 1. Voice
         voice_audio = self._voice(cues, config, work_dir, status)
 
-        # 2. Picture: every segment cut and fitted into the frame, then joined.
-        options: RenderOptions = config["render"]
-        clean_stale_parts(work_dir, slots, options)
-        parts: list[Path | None] = [None] * len(slots)
-        done = 0
-        with ThreadPoolExecutor(max_workers=PARALLEL_PARTS) as pool:
-            futures = {pool.submit(render_part, slot, options, work_dir, self.cancel_event): slot for slot in slots}
-            try:
-                for future, slot in futures.items():
-                    parts[slot.index] = future.result()
-                    done += 1
-                    self.events.put(("progress", done / len(slots) * 60))
-                    status(f"Cắt đoạn video {done}/{len(slots)}")
-            except BaseException:
-                # Stop the other encodes; a real failure is reported, Stop stays a stop.
-                self.cancel_event.set()
-                raise
-        assembled = concat_parts([part for part in parts if part], work_dir / "assembled.mkv", self.cancel_event)
+        status("Chờ lượt dựng video...")
+        # Voice (above) and title (below) run in parallel; ffmpeg only RENDER_SLOTS at a time.
+        with self._render_slots:
+            # 2. Picture: every segment cut and fitted into the frame, then joined.
+            options: RenderOptions = config["render"]
+            clean_stale_parts(work_dir, slots, options)
+            parts: list[Path | None] = [None] * len(slots)
+            done = 0
+            with ThreadPoolExecutor(max_workers=PARALLEL_PARTS) as pool:
+                futures = {pool.submit(render_part, slot, options, work_dir, self._job_cancel()): slot for slot in slots}
+                try:
+                    for future, slot in futures.items():
+                        parts[slot.index] = future.result()
+                        done += 1
+                        self._job_progress(done / len(slots) * 60)
+                        status(f"Cắt đoạn video {done}/{len(slots)}")
+                except BaseException:
+                    # Stop the other encodes; a real failure is reported, Stop stays a stop.
+                    self._job_cancel().set()
+                    raise
+            assembled = concat_parts([part for part in parts if part], work_dir / "assembled.mkv", self._job_cancel())
 
-        # 3. Voice over the joined clips.
-        status("Ghép giọng đọc...")
-        mixed = mix_voiceover(
-            assembled, voice_audio, work_dir / "mixed.mp4", probe_media(assembled), config["mix"], self.cancel_event
-        )
-        mixed_duration = probe_media(mixed).duration
+            # 3. Voice over the joined clips.
+            status("Ghép giọng đọc...")
+            mixed = mix_voiceover(
+                assembled, voice_audio, work_dir / "mixed.mp4", probe_media(assembled), config["mix"], self._job_cancel()
+            )
+            mixed_duration = probe_media(mixed).duration
 
-        # 4. Cut the leftover pauses, add music, final encode.
-        if config["trim"] is not None:
-            status("Tìm khoảng lặng thừa...")
-            plan = analyze(
-                voice_audio,
-                config["trim"],
-                min(probe_media(voice_audio).duration, mixed_duration),
-                mixed_duration,
-                options.fps,
-                protected=protected_ranges(slots),
-            )
-        else:
-            plan = no_cut_plan(mixed_duration)
-        final = out_dir / f"{job.file_name}.mp4"
-        if not plan.cuts and config["music"] is None:
-            final.unlink(missing_ok=True)
-            mixed.replace(final)
-        else:
-            status(f"Cắt {len(plan.cuts)} khoảng lặng ({clock(plan.duration)} → {clock(plan.new_duration)}), xuất...")
-            render_trimmed(
-                plan,
-                None,
-                final,
-                video=mixed,
-                video_duration=mixed_duration,
-                fps=options.fps,
-                layout=LAYOUT_ORIGINAL,
-                music=config["music"],
-                on_progress=lambda value: self.events.put(("progress", 60 + value * 40)),
-                cancel_event=self.cancel_event,
-            )
-            mixed.unlink(missing_ok=True)
+            # 4. Cut the leftover pauses, add music, final encode.
+            if config["trim"] is not None:
+                status("Tìm khoảng lặng thừa...")
+                plan = analyze(
+                    voice_audio,
+                    config["trim"],
+                    min(probe_media(voice_audio).duration, mixed_duration),
+                    mixed_duration,
+                    options.fps,
+                    protected=protected_ranges(slots),
+                )
+            else:
+                plan = no_cut_plan(mixed_duration)
+            final = out_dir / f"{job.file_name}.mp4"
+            if not plan.cuts and config["music"] is None:
+                final.unlink(missing_ok=True)
+                mixed.replace(final)
+            else:
+                status(f"Cắt {len(plan.cuts)} khoảng lặng ({clock(plan.duration)} → {clock(plan.new_duration)}), xuất...")
+                render_trimmed(
+                    plan,
+                    None,
+                    final,
+                    video=mixed,
+                    video_duration=mixed_duration,
+                    fps=options.fps,
+                    layout=LAYOUT_ORIGINAL,
+                    music=config["music"],
+                    on_progress=lambda value: self._job_progress(60 + value * 40),
+                    cancel_event=self._job_cancel(),
+                )
+                mixed.unlink(missing_ok=True)
         final_cues = remap_cues(cues, plan.keeps)
         write_srt(final_cues, final.with_suffix(".srt"))
         self.events.put(("project", (job.pid, {"output": final, "status": f"Xong: {final.name} ({clock(plan.new_duration)})"})))
@@ -1413,9 +1563,10 @@ class LongVideoWindow:
         # 5. Title / description / thumbnail prompt for the long video.
         if config["meta"]:
             status("Gemini viết title/description/thumbnail...")
-            client = GeminiJsonClient(config["gemini_key"], config["script_model"], self._log, self.cancel_event)
+            client = GeminiJsonClient(config["gemini_key"], config["script_model"], self._log, self._job_cancel())
             meta = generate_video_metadata(
-                client, script.title or job.name, final_cues, config["language"], config["extra"]
+                client, script.title or job.name, final_cues, config["language"], config["extra"],
+                vertical=options.height > options.width,
             )
             base = out_dir / f"{job.file_name}_meta"
             base.with_suffix(".json").write_text(json.dumps(meta.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1442,7 +1593,7 @@ class LongVideoWindow:
             except (OSError, ValueError, AttributeError):
                 pass
         status(f"Tạo giọng {len(cues)} câu (TTS For Free)...")
-        client = TtsForFreeSrtClient(config["endpoint"], config["tts_key"], self._log, self.cancel_event)
+        client = TtsForFreeSrtClient(config["endpoint"], config["tts_key"], self._log, self._job_cancel())
         for stale in work_dir.glob("voice.*"):
             if stale.suffix != ".json":
                 stale.unlink(missing_ok=True)
@@ -1510,7 +1661,7 @@ class LongVideoWindow:
 
     def _set_busy(self, busy: bool) -> None:
         state = "disabled" if busy else "normal"
-        for button in (self.group_button, self.script_button, self.render_button, self.all_button):
+        for button in (self.group_button, self.script_button, self.render_button, self.all_button, self.fetch_srt_button):
             button.configure(state=state)
         self.stop_button.configure(state="normal" if busy else "disabled")
         if busy:

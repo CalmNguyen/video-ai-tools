@@ -45,6 +45,7 @@ from .ttsforfree_srt import (
     clamp_speech_rates,
 )
 from .voiceover import MixOptions, mix_voiceover, srt_fingerprint
+from .voices import VoicePicker
 
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +57,8 @@ VIDEO_TYPES = (
 )
 WORK_DIR_NAME = "voiceover_work"
 OUTPUT_SUFFIX = "_voiced"
+# A video without SRT is only re-edited (pauses, frame, music) with its own sound.
+BUILD_SUFFIX = "_edited"
 MAX_PARALLEL_VIDEOS = 4
 MUSIC_TYPES = (
     ("Audio", "*.mp3 *.wav *.m4a *.aac *.flac *.ogg"),
@@ -86,7 +89,7 @@ class VideoItem:
 
 def cue_summary(srt_text: str) -> str:
     if not srt_text.strip():
-        return "Chưa có SRT"
+        return "Không SRT: chỉ dựng"
     try:
         cues = parse_srt(srt_text)
     except ValueError:
@@ -169,9 +172,7 @@ class VoiceoverWindow:
         ttk.Label(api, text="Endpoint").grid(row=0, column=3, sticky="e", padx=(0, 8))
         ttk.Entry(api, textvariable=self.endpoint_var, width=34).grid(row=0, column=4, sticky="ew")
         ttk.Label(api, text="Giọng (voice)").grid(row=1, column=0, sticky="w", pady=(6, 0))
-        ttk.Entry(api, textvariable=self.voice_var).grid(
-            row=1, column=1, columnspan=2, sticky="ew", pady=(6, 0)
-        )
+        VoicePicker(api, self.voice_var).grid(row=1, column=1, columnspan=2, sticky="ew", pady=(6, 0))
         rates = ttk.Frame(api)
         rates.grid(row=1, column=3, columnspan=2, sticky="w", padx=(8, 0), pady=(6, 0))
         ttk.Label(rates, text="Tốc độ đọc tự khớp từ").pack(side="left")
@@ -334,7 +335,8 @@ class VoiceoverWindow:
         ttk.Label(
             box,
             text="Nhạc ngắn hơn video sẽ tự lặp lại. Bản dọc lưu tên *_voiced_9x16.mp4. "
-            "Áp dụng khung: không chọn dòng nào = đổi tất cả.",
+            "Áp dụng khung: không chọn dòng nào = đổi tất cả. "
+            "Video không có SRT = chỉ dựng (khung/nhạc/cắt lặng theo tiếng gốc, không tạo giọng, tên *_edited*.mp4).",
         ).pack(
             anchor="w", pady=(4, 0)
         )
@@ -587,12 +589,13 @@ class VoiceoverWindow:
         self._on_text_changed()
 
     # ---------- running ----------
-    def _read_config(self) -> dict[str, Any]:
+    def _read_config(self, need_tts: bool = True) -> dict[str, Any]:
+        """need_tts=False: every video is only re-edited, no TTS key / voice needed."""
         api_key = self.api_key_var.get().strip()
-        if not api_key:
+        if need_tts and not api_key:
             raise ValueError("Nhập TTS For Free API key.")
         voice = self.voice_var.get().strip()
-        if not voice:
+        if need_tts and not voice:
             raise ValueError("Nhập giọng (voice) của TTS For Free.")
         try:
             min_rate, max_rate = clamp_speech_rates(
@@ -663,10 +666,18 @@ class VoiceoverWindow:
             return
         self._commit_text()
         try:
-            config = self._read_config()
             ids = list(self.tree.selection()) or list(self.tree.get_children())
             if not ids:
                 raise ValueError("Thêm video trước.")
+            config = self._read_config(need_tts=any(self.items[iid].srt_text.strip() for iid in ids))
+            build_only = [iid for iid in ids if not self.items[iid].srt_text.strip()]
+            if build_only and config["trim"] is None and config["music"] is None and all(
+                self.items[iid].layout == LAYOUT_ORIGINAL for iid in build_only
+            ):
+                raise ValueError(
+                    "Video không có SRT chỉ được dựng lại (cắt khoảng lặng / khung dọc / nhạc nền), "
+                    "nhưng chưa chọn việc nào: chọn Khung xuất dọc, tick Nhạc nền hoặc Cắt khoảng lặng."
+                )
             ensure_ffmpeg()
             self._save_settings()
         except Exception as exc:
@@ -725,7 +736,7 @@ class VoiceoverWindow:
             self.events.put(("row", (iid, message)))
 
         if not srt_text.strip():
-            raise RuntimeError("Chưa có SRT cho video này.")
+            return self._build_only(iid, video, layout, config)
         cues = parse_srt(srt_text)
         if not cues:
             raise RuntimeError("SRT không đúng định dạng (cần dòng 00:00:00,000 --> 00:00:00,000).")
@@ -789,8 +800,24 @@ class VoiceoverWindow:
             raw.unlink(missing_ok=True)
         return output, ", ".join(part for part in (note, finish_note) if part)
 
+    def _build_only(self, iid: str, video: Path, layout: str, config: dict[str, Any]) -> tuple[Path, str]:
+        """No SRT: no new voice; cut the pauses of the video's own sound, reframe, add music."""
+        self.events.put(("row", (iid, "Không có SRT: chỉ dựng lại (không tạo giọng)...")))
+        out_dir = Path(config["output_dir"]) if config["output_dir"] else video.parent
+        out_dir.mkdir(parents=True, exist_ok=True)
+        final = out_dir / f"{video.stem}{BUILD_SUFFIX}.mp4"
+        output, note = self._finish(iid, video, video, final, layout, config, keep_source=True)
+        return output, "chỉ dựng" + (f", {note}" if note else "")
+
     def _finish(
-        self, iid: str, raw: Path, voice_audio: Path, final: Path, layout: str, config: dict[str, Any]
+        self,
+        iid: str,
+        raw: Path,
+        voice_audio: Path,
+        final: Path,
+        layout: str,
+        config: dict[str, Any],
+        keep_source: bool = False,
     ) -> tuple[Path, str]:
         """Shorten pauses, reframe and add background music to the mixed video in one encode."""
         def step(message: str) -> None:
@@ -825,6 +852,9 @@ class VoiceoverWindow:
         if config["music"] is not None:
             notes.append("có nhạc nền")
         if not plan.cuts and config["music"] is None and final_layout == LAYOUT_ORIGINAL:
+            if keep_source:
+                # Nothing to change on the user's own video: it is never moved.
+                return raw, ", ".join(notes + ["không có gì để đổi"])
             final.unlink(missing_ok=True)
             raw.replace(final)
             return final, ", ".join(notes)

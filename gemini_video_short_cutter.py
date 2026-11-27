@@ -514,7 +514,7 @@ QUY TẮC NGÔN NGỮ (áp dụng cho title và description):
 - title: hấp dẫn, cụ thể, tự nhiên, tối đa 100 ký tự; không clickbait sai sự thật.
 - description: 2-4 câu dễ đăng lên YouTube Shorts/TikTok, sau đó 3-6 hashtag phù hợp.
 - thumbnail_prompt: viết bằng TIẾNG ANH (model tạo ảnh hiểu tiếng Anh tốt nhất),
-  một đoạn văn liền mạch 80-140 từ, dùng cho ảnh dọc 9:16 (1080x1920). Bắt buộc có đủ:
+  một đoạn văn liền mạch 120-180 từ, dùng cho ảnh dọc 9:16 (1080x1920). Bắt buộc có đủ:
   1) Chủ thể chính MỘT điểm nhấn duy nhất, mô tả cụ thể (người/vật/cảnh liên quan
      trực tiếp tới khoảnh khắc hay nhất của đoạn này, không chung chung);
   2) Biểu cảm/cảm xúc mạnh và hành động (curiosity, shock, joy, tension...);
@@ -524,8 +524,12 @@ QUY TẮC NGÔN NGỮ (áp dụng cho title và description):
   4) Bối cảnh đơn giản, phông nền tách biệt khỏi chủ thể (shallow depth of field);
   5) Ánh sáng (rim light/soft key light), bảng màu tương phản cao, 2-3 màu chủ đạo, bão hòa;
   6) Phong cách (photorealistic hoặc cinematic hoặc 3D render... phù hợp nội dung);
-  7) Hình phải đọc rõ khi thu nhỏ bằng ngón tay cái. Đặt câu "no text, no watermark,
-     no logo, no captions" ở cuối để chữ được thêm bằng công cụ khác.
+  7) Chữ trên ảnh: 2-4 từ bằng đúng ngôn ngữ của video, đặt trong ngoặc kép chính xác
+     (đúng chính tả, đủ dấu), ngắn gọn gây tò mò, bổ sung chứ không lặp lại title;
+     mô tả là chữ rất to, đậm, không chân, viền tối dày hoặc đổ bóng, đặt ở phần trên
+     ngay dưới vùng 15% trên cùng, tối đa 2 dòng;
+  8) Hình phải đọc rõ khi thu nhỏ bằng ngón tay cái. Kết thúc bằng câu
+     "no other text, no watermark, no logo, no captions".
   Không nhắc tên người thật hay thương hiệu có bản quyền trong prompt.
 - Không thêm markdown. Chỉ trả JSON hợp lệ đúng dạng:
 {{"title":"...","description":"...","thumbnail_prompt":"..."}}

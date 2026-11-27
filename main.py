@@ -22,6 +22,11 @@ ROOT = Path(__file__).resolve().parent
 
 TOOLS = (
     (
+        "Thư viện video (short, ngôn ngữ, đã đăng)",
+        "Chọn thư mục: xem mọi video theo thư mục hoặc danh sách; video dài nào chưa có short, chưa có bản ES/EN, chưa up.",
+        ROOT / "gemini_video_library.py",
+    ),
+    (
         "Cắt Short từ video dài",
         "Gemini đọc SRT của video dài, chọn các đoạn hay và xuất nhiều video short.",
         ROOT / "gemini_video_short_cutter.py",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import glob
 import json
 import os
 import queue
@@ -21,7 +22,7 @@ from .gemini_client import GeminiJsonClient
 from .media_utils import ensure_ffmpeg, probe_media
 from .settings import DEFAULT_MODELS, FLASH_MODELS, SettingsStore
 from .silence_trim import MusicOptions
-from .srt_utils import read_srt, write_srt
+from .srt_utils import parse_srt, read_srt, read_text_file, write_srt
 from .upload_dialog import items_from_meta, open_upload_dialog
 from .video_metadata import LANGUAGE_AUTO, LANGUAGES, VideoMetadata, generate_video_metadata
 
@@ -42,6 +43,27 @@ MUSIC_TYPES = (
 TASK_SRT = "srt"
 TASK_META = "meta"
 TASK_MUSIC = "music"
+
+
+def find_srt(video: Path, out_dir: Path) -> Path | None:
+    """SRT for a video: <name>.srt in the output folder, then next to the video,
+    then <name>.<lang>.srt (e.g. video.en.srt) in either folder."""
+    folders = list(dict.fromkeys([out_dir, video.parent]))
+    for folder in folders:
+        path = folder / f"{video.stem}.srt"
+        if path.is_file():
+            return path
+    for folder in folders:
+        try:
+            matches = [
+                p for p in folder.glob(f"{glob.escape(video.stem)}.*.srt")
+                if p.is_file() and p.name.count(".") == video.stem.count(".") + 2
+            ]
+        except OSError:
+            continue
+        if matches:
+            return max(matches, key=lambda p: p.stat().st_mtime)
+    return None
 
 
 @dataclass
@@ -207,6 +229,7 @@ class VideoMetaWindow:
         detail.columnconfigure(1, weight=1)
         detail.rowconfigure(1, weight=1)
         detail.rowconfigure(2, weight=1)
+        detail.rowconfigure(3, weight=1)
         ttk.Label(detail, text="Title").grid(row=0, column=0, sticky="nw", padx=(0, 8))
         ttk.Entry(detail, textvariable=self.title_var).grid(row=0, column=1, sticky="ew")
         ttk.Button(detail, text="Copy", command=lambda: self._copy(self.title_var.get())).grid(
@@ -228,6 +251,15 @@ class VideoMetaWindow:
         ttk.Button(detail, text="Copy", command=lambda: self._copy(self._text(self.thumb_text))).grid(
             row=2, column=2, sticky="n", padx=(6, 0), pady=(6, 0)
         )
+        ttk.Label(detail, text="SRT").grid(row=3, column=0, sticky="nw", padx=(0, 8), pady=(6, 0))
+        self.srt_text = scrolledtext.ScrolledText(detail, wrap="word", height=6)
+        self.srt_text.grid(row=3, column=1, sticky="nsew", pady=(6, 0))
+        srt_buttons = ttk.Frame(detail)
+        srt_buttons.grid(row=3, column=2, sticky="n", padx=(6, 0), pady=(6, 0))
+        ttk.Button(srt_buttons, text="Copy SRT", command=lambda: self._copy(self._text(self.srt_text))).pack(fill="x")
+        # Text only, without numbers and timestamps (paste into a doc / prompt).
+        ttk.Button(srt_buttons, text="Copy chữ", command=self._copy_srt_words).pack(fill="x", pady=(4, 0))
+        ttk.Button(srt_buttons, text="Mở file", command=self._open_srt).pack(fill="x", pady=(4, 0))
         ttk.Label(main, textvariable=self.status_var).grid(row=7, column=0, sticky="w", pady=(6, 0))
 
     def _build_music(self, main: ttk.Frame) -> None:
@@ -388,10 +420,10 @@ class VideoMetaWindow:
         """Pick up SRT / metadata files from a previous run."""
         item = self.items[iid]
         out_dir = self._out_dir(item.path)
-        srt = out_dir / f"{item.path.stem}.srt"
-        if srt.is_file():
+        srt = find_srt(item.path, out_dir)
+        if srt is not None:
             item.srt_path = srt
-            item.srt_status = "Đã có file SRT"
+            item.srt_status = "Đã có file SRT" if srt.parent == out_dir else "Dùng SRT cùng thư mục video"
         meta_json = out_dir / f"{item.path.stem}_meta.json"
         if meta_json.is_file():
             try:
@@ -448,6 +480,32 @@ class VideoMetaWindow:
         ):
             widget.delete("1.0", "end")
             widget.insert("1.0", value)
+        self._show_srt()
+
+    def _selected_srt(self) -> Path | None:
+        selection = self.tree.selection()
+        item = self.items.get(selection[0]) if selection else None
+        return item.srt_path if item and item.srt_path and item.srt_path.is_file() else None
+
+    def _show_srt(self) -> None:
+        path = self._selected_srt()
+        text = ""
+        if path:
+            try:
+                text = read_text_file(path)[0].replace("\r\n", "\n")
+            except OSError as exc:
+                text = f"Không đọc được SRT: {exc}"
+        self.srt_text.delete("1.0", "end")
+        self.srt_text.insert("1.0", text.strip())
+
+    def _copy_srt_words(self) -> None:
+        cues = parse_srt(self._text(self.srt_text))
+        self._copy("\n".join(cue.text.strip() for cue in cues if cue.text.strip()))
+
+    def _open_srt(self) -> None:
+        path = self._selected_srt()
+        if path:
+            os.startfile(path)  # type: ignore[attr-defined]
 
     def _copy(self, value: str) -> None:
         if not value.strip():
@@ -573,8 +631,10 @@ class VideoMetaWindow:
         video = item.path
         out_dir = Path(config["output_dir"]) if config["output_dir"] else video.parent
         out_dir.mkdir(parents=True, exist_ok=True)
-        srt_path = out_dir / f"{video.stem}.srt"
-        srt_exists = srt_path.is_file()
+        found = find_srt(video, out_dir)
+        srt_exists = found is not None
+        # Reuse an SRT next to the video; a new one is always written to the output folder.
+        srt_path = found if found and not config["overwrite_srt"] else out_dir / f"{video.stem}.srt"
         # Metadata needs a transcript, so create one when it is missing.
         want_srt = TASK_SRT in tasks and (config["overwrite_srt"] or not srt_exists)
         need_srt = want_srt or (TASK_META in tasks and not srt_exists)
@@ -602,8 +662,13 @@ class VideoMetaWindow:
         client = GeminiJsonClient(
             config["api_key"], config["meta_model"], self._log, self.cancel_event
         )
+        try:
+            shape = probe_media(video)
+            vertical = shape.height > shape.width > 0
+        except Exception:
+            vertical = False
         meta = generate_video_metadata(
-            client, video.name, cues, config["language"], config["extra"]
+            client, video.name, cues, config["language"], config["extra"], vertical=vertical
         )
         base = out_dir / f"{video.stem}_meta"
         base.with_suffix(".json").write_text(
@@ -671,6 +736,8 @@ class VideoMetaWindow:
                         self.items[iid].srt_path = path
                         self.items[iid].srt_status = text
                         self._refresh_row(iid)
+                        if iid in self.tree.selection():
+                            self._show_srt()
                 elif kind == "meta":
                     iid, meta = payload
                     if iid in self.items:
