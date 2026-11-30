@@ -1,5 +1,29 @@
 # VideoAI
 
+Bộ tool desktop dùng Gemini để cắt Short, dựng video, làm phụ đề, lồng tiếng, dịch SRT và upload
+hàng loạt lên YouTube / X / TikTok. Miễn phí, mã nguồn mở.
+
+## Ủng hộ dự án
+
+Nếu repo này giúp được bạn, cách ủng hộ tốt nhất là dùng **[TTS For Free](https://ttsforfree.com)**,
+dịch vụ giọng đọc AI mà các tool lồng tiếng trong repo đang dùng (Thêm giọng từ SRT, Ghép video
+dài, Video dài → Short, Localize hàng loạt). Có giọng miễn phí và API cho lập trình viên; mỗi
+lượt bạn dùng là thêm thời gian để mình tiếp tục làm và cập nhật bộ tool này. Cảm ơn bạn!
+
+**Dùng TTS For Free ngay trong Claude (MCP):** thêm custom connector với URL
+`https://api.ttsforfree.com/mcp` là Claude tạo giọng đọc, lồng tiếng theo SRT, dịch và lồng tiếng
+video, đăng lên YouTube / X chỉ bằng cách nhắn yêu cầu, không cần code.
+Hướng dẫn: [ttsforfree.com/vi/claude-tts-connector](https://ttsforfree.com/vi/claude-tts-connector/)
+
+> **Support this project:** if VideoAI is useful to you, the best way to support it is to use
+> **[TTS For Free](https://ttsforfree.com)**, the AI voice service behind the voice-over tools in
+> this repo. It has free voices and a developer API, and your usage keeps this project going.
+>
+> **Use it inside Claude (MCP):** add a custom connector with the URL `https://api.ttsforfree.com/mcp`
+> and Claude can create voice-overs, dub from SRT, localize videos and publish to YouTube / X from
+> a plain chat message, no code needed.
+> Setup guide: [ttsforfree.com/en/claude-tts-connector](https://ttsforfree.com/en/claude-tts-connector/)
+
 ## Mở tool
 
 Chạy một file duy nhất rồi chọn tool trong cửa sổ launcher:
