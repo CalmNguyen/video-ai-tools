@@ -20,14 +20,14 @@ cửa sổ hiện thanh cuộn (lăn chuột để cuộn, Shift + lăn để cu
 Màn hình lớn thì giao diện y như cũ.
 
 Launcher có: Cắt Short từ video dài, Full Video Editor, Tự lên kịch bản + TTS +
-dựng video, Sửa SRT bằng Gemini, Video → SRT + Title/Desc (+ nhạc nền hàng loạt), Ghép nhiều
+dựng video, Sửa SRT bằng Gemini, Dịch nhiều file SRT, Video → SRT + Title/Desc (+ nhạc nền hàng loạt), Ghép nhiều
 video thành video dài, Video dài → Short viết lại kịch bản, Thêm giọng từ SRT vào video, Cắt khoảng lặng MP3 + MP4, và Tải video.
 Mỗi tool mở trong một cửa sổ riêng.
 
 ## Nhiều Gemini API key (Free / Paid) + tự chuyển khi hết quota
 
-Ô Gemini API key ở mọi tool (Video → SRT, Ghép video dài, Video dài → Short, Sửa SRT, Full
-Video Editor, Cắt Short, Tự lên kịch bản + TTS) là danh sách chọn dùng chung. Bấm
+Ô Gemini API key ở mọi tool (Video → SRT, Ghép video dài, Video dài → Short, Sửa SRT, Dịch SRT,
+Phân tích YouTube, Full Video Editor, Cắt Short, Tự lên kịch bản + TTS) là danh sách chọn dùng chung. Bấm
 `Quản lý key...` để thêm key + ghi chú (ví dụ `Free`, `Paid`), sửa, xóa, đổi thứ tự. Key đã
 nhập ở các tool trước đây được tự đưa vào danh sách với ghi chú `Key đã nhập trước đây` (đổi
 ghi chú cho dễ nhận). Key lưu trong `api_keys.json` (đã gitignore).
@@ -89,6 +89,29 @@ Trong cửa sổ upload:
 
 Quota: project mới có 10.000 đơn vị/ngày, mỗi video tốn ~1.600 → khoảng **6 video/ngày**. Hết
 quota thì tool dừng và báo; muốn nhiều hơn phải xin tăng quota trong Google Cloud.
+
+## Phân tích video YouTube bằng Gemini
+
+Mở `YouTube → Phân tích video bằng Gemini` từ launcher. Chọn kênh đã thêm trong tool Upload,
+bấm `Tải video`, tick video muốn xem rồi dùng `Cập nhật số liệu`, `Phân tích bằng Gemini` hoặc
+`Chạy tất cả`. Tool đọc title, description, thumbnail, views, likes, comments, watch time, thời
+lượng xem trung bình và số subscriber tăng; Gemini xem thumbnail và đưa đề xuất title, description,
+thumbnail cùng các điểm nên thử. Kết quả được lưu dưới `youtube_analysis/<channel_id>/`.
+
+Tool này chỉ đọc dữ liệu, không tự sửa video trên YouTube. Chọn Gemini API key ở đầu cửa sổ; nó
+dùng chung danh sách key Free/Paid, model và cơ chế tự chuyển key khi hết quota như các tool khác.
+
+Lần đầu, đăng nhập Google để cấp quyền YouTube Analytics chỉ đọc. Tool lưu token riêng trong
+`youtube_tokens/` để không thay đổi quyền token đang dùng cho upload. Trong Google Cloud bật
+**YouTube Data API v3**, **YouTube Analytics API** và **YouTube Reporting API**. Nếu chưa bật API,
+mở `APIs & Services → Library` trong project của OAuth client.
+
+Views/watch time và các chỉ số tương tác được truy vấn cho khoảng 7, 28, 90 hoặc 365 ngày. Thumbnail
+impressions và CTR đến từ báo cáo Reach định kỳ của YouTube Reporting API. Lần đầu tool tạo job
+báo cáo; Google cho biết báo cáo đầu tiên có thể mất tối đa 24 giờ. Trong thời gian chờ, những số
+liệu Analytics còn lại vẫn dùng được và cột impressions/CTR sẽ chưa có dữ liệu. Thống kê này là
+CTR của thumbnail, không phải tổng số click thô.
+Tool tự xóa dữ liệu API và thumbnail cache cũ hơn 30 ngày.
 
 ## Thư viện video → Localize hàng loạt bằng TTS For Free → Title/Desc → YouTube
 
@@ -278,6 +301,34 @@ cửa sổ `View / Copy` của Full Video Editor.
    - `Bỏ từ đệm / nói lặp`: cho phép bỏ "ha", "ờ", "thì ok thì"...
 4. Bấm `Sửa bằng Gemini`, xem danh sách thay đổi bên phải (double-click để nhảy tới,
    `Bỏ sửa các dòng đã chọn` để hoàn tác), rồi `Copy all` hoặc lưu.
+
+## Dịch nhiều file SRT bằng Gemini
+
+Mở `Dịch nhiều file SRT bằng Gemini` từ launcher hoặc chạy `python gemini_srt_translation.py`.
+Chọn một hay nhiều file SRT, ngôn ngữ đích, key Gemini (ghi chú Free/Paid), và các model trong
+danh sách xoay vòng. Kéo model mẫu sang danh sách xoay vòng, kéo các dòng để đổi thứ tự, hoặc thêm,
+sửa ID và xóa model. Thứ tự danh sách quyết định model được ưu tiên; tool lấy context/
+nhân vật/xưng hô trước, rồi dịch song song và luân phiên các model đã chọn. Mặc định Flash dùng
+200 cue/batch, Flash-Lite 25; RPM mặc định lần lượt 5 và 10. Có thể chỉnh cả RPM và batch size
+theo mức quota đang hiện ở Google AI Studio. Tool giãn request theo RPM từng nhóm model; khi nhận
+lỗi quota/429, nó đánh dấu model đó hết lượt và chuyển batch sang model đã chọn tiếp theo. Nếu
+batch Flash 200 cue phải chạy bằng Flash-Lite, tool tự chia nhỏ thành các batch Lite. Mỗi key vẫn
+dùng cơ chế chuyển sang key dự phòng khi hết quota. Giới hạn ngày trong lượt chạy được đặt theo
+dashboard đã cung cấp (Flash 20 request; Flash-Lite mới 500, Gemini 2.5 Flash-Lite 20); nếu quota
+đã bị dùng ở tool khác, phản hồi 429 sẽ đưa tool sang model tiếp theo.
+
+Danh sách file hiển thị số dòng và số cue phụ đề nhận diện được; bấm biểu tượng mắt để xem nhanh
+nội dung SRT gốc. Khung log cập nhật liên tục số cue/batch đã dịch, file và model đang chạy, lần
+chuyển model do quota, cùng lỗi đọc file hoặc lỗi batch để dễ theo dõi và xử lý.
+
+Sau khi dịch, Gemini nhận toàn bộ bản nguồn và bản dịch của từng file để rà tính nhất quán về
+xưng hô/đại từ. Cue nghi có lỗi được tô đỏ; danh sách bên dưới có nguồn, bản dịch và gợi ý.
+Chọn lỗi cần xử lý, sửa prompt riêng nếu muốn, rồi bấm `Sửa xưng hô được chọn`. Timestamp và
+cue ID được giữ nguyên. Bản dịch lưu cạnh file nguồn theo dạng `<tên>_<mã-ngôn-ngữ>.srt` khi
+bấm lưu. Các model Flash/Flash-Lite gồm `gemini-3.8-flash`, `gemini-3.6-flash`,
+`gemini-3-flash-preview`, `gemini-2.5-flash`, `gemini-3.5-flash-lite`,
+`gemini-3.1-flash-lite` và `gemini-2.5-flash-lite`;
+model ID hiện tại xem tại [Gemini API models](https://ai.google.dev/gemini-api/docs/models).
 
 ## Chạy Gemini AI Full Video Editor
 

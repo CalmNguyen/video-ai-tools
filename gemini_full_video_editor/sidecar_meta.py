@@ -2,9 +2,14 @@
 
 Looked up in this order (the first one found wins):
 1. `<stem>_meta.json` written by the Gemini metadata step.
-2. A metadata CSV (`metadata.csv`, or any `*.csv` with `video` + `title` columns) in the
-   video's folder or up to 3 folders above. Columns: lang, video (path relative to the CSV, or
-   file name), thumbnail, title, description, tags (comma separated). Extra columns are ignored.
+2. A metadata list in the video's folder or up to 3 folders above:
+   - CSV (`metadata.csv`, or any `*.csv` with `video` + `title` columns). Columns: lang, video
+     (path relative to the CSV, or file name), thumbnail, title, description, tags (comma
+     separated). Extra columns are ignored.
+   - JSON (`upload-manifest.json`, `videos_metadata.json`... any `*.json` holding a list of
+     videos, or `{"videos": [...]}`). Each video: `video_file`/`video`/`file`, title and
+     description either at the top or inside a YouTube `snippet`, `thumbnail_file`/`thumbnail`,
+     `tags`, `language`/`caption_language`/`snippet.defaultLanguage`, `x_text`.
 3. `<stem>.txt` with `TITLE:` and `DESCRIPTION:` sections.
 """
 
@@ -18,28 +23,80 @@ from pathlib import Path
 from typing import Any
 
 PARENT_LEVELS = 3
-VIDEO_COLUMNS = ("video", "file", "filename", "video_file", "path")
-TITLE_COLUMNS = ("title", "youtube_title")
-DESC_COLUMNS = ("description", "desc", "youtube_description")
-THUMB_COLUMNS = ("thumbnail", "thumb", "image")
-TAG_COLUMNS = ("tags", "keywords")
-LANG_COLUMNS = ("lang", "language")
-X_COLUMNS = ("x_text", "x", "tweet")
+# Bigger JSON files are not metadata lists (and would slow down every folder scan).
+MAX_JSON_BYTES = 5 * 1024 * 1024
+VIDEO_KEYS = ("video_file", "video", "file", "filename", "path", "video_path")
+TITLE_KEYS = ("title", "youtube_title")
+DESC_KEYS = ("description", "desc", "youtube_description")
+THUMB_KEYS = ("thumbnail_file", "thumbnail", "thumb", "image")
+TAG_KEYS = ("tags", "keywords")
+LANG_KEYS = ("lang", "language", "defaultlanguage", "defaultaudiolanguage", "caption_language")
+X_KEYS = ("x_text", "x", "tweet")
 
 _cache: dict[Path, tuple[float, list[dict[str, Any]]]] = {}
 _lock = threading.Lock()
 
 
-def _pick(row: dict[str, str], names: tuple[str, ...]) -> str:
+def _pick(row: dict[str, Any], names: tuple[str, ...]) -> Any:
     for name in names:
         value = row.get(name)
-        if value and value.strip():
-            return value.strip()
+        if isinstance(value, str):
+            if value.strip():
+                return value.strip()
+        elif value:
+            return value
     return ""
 
 
-def read_csv(path: Path) -> list[dict[str, Any]]:
-    """Rows of a metadata CSV as records; `video`/`thumbnail` resolved against the CSV folder."""
+def _record(raw: dict[str, Any], base: Path) -> dict[str, Any] | None:
+    """One video of a CSV row / JSON object, paths resolved against `base`."""
+    row = {str(k).strip().lower(): v for k, v in raw.items() if k}
+    snippet = row.get("snippet")
+    if isinstance(snippet, dict):
+        # YouTube API shape: title/description/tags inside "snippet"; the top level wins.
+        row = {**{str(k).lower(): v for k, v in snippet.items()}, **{k: v for k, v in row.items() if v}}
+    video = _pick(row, VIDEO_KEYS)
+    title = _pick(row, TITLE_KEYS)
+    if not isinstance(video, str) or not video or not isinstance(title, str) or not title:
+        return None
+    tags = _pick(row, TAG_KEYS)
+    if isinstance(tags, str):
+        tags = tags.split(",")
+    thumb = _pick(row, THUMB_KEYS)
+    description = _pick(row, DESC_KEYS)
+    x_text = _pick(row, X_KEYS)
+    language = _pick(row, LANG_KEYS)
+    return {
+        "video": (base / video).resolve(),
+        "name": Path(video.replace("\\", "/")).name.lower(),
+        "title": title,
+        "description": description.replace("\r\n", "\n") if isinstance(description, str) else "",
+        "thumbnail_raw": thumb if isinstance(thumb, str) else "",
+        "base": base,
+        "tags": [str(t).strip() for t in tags if str(t).strip()] if isinstance(tags, list) else [],
+        "language": language.lower() if isinstance(language, str) else "",
+        "x_text": x_text if isinstance(x_text, str) else "",
+    }
+
+
+def _parse_csv(path: Path) -> list[dict[str, Any]]:
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        return [r for r in (_record(raw, path.parent) for raw in csv.DictReader(handle)) if r]
+
+
+def _parse_json(path: Path) -> list[dict[str, Any]]:
+    if path.stat().st_size > MAX_JSON_BYTES:
+        return []
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if isinstance(data, dict):
+        data = data.get("videos") or data.get("items") or []
+    if not isinstance(data, list):
+        return []
+    return [r for r in (_record(raw, path.parent) for raw in data if isinstance(raw, dict)) if r]
+
+
+def read_list(path: Path) -> list[dict[str, Any]]:
+    """Videos listed in a metadata CSV / JSON file ([] when it is not one). Cached by mtime."""
     try:
         mtime = path.stat().st_mtime
     except OSError:
@@ -48,51 +105,48 @@ def read_csv(path: Path) -> list[dict[str, Any]]:
         cached = _cache.get(path)
         if cached and cached[0] == mtime:
             return cached[1]
-    records: list[dict[str, Any]] = []
     try:
-        with path.open(encoding="utf-8-sig", newline="") as handle:
-            reader = csv.DictReader(handle)
-            for raw in reader:
-                row = {str(k).strip().lower(): (v or "") for k, v in raw.items() if k}
-                video = _pick(row, VIDEO_COLUMNS)
-                title = _pick(row, TITLE_COLUMNS)
-                if not video or not title:
-                    continue
-                thumb = _pick(row, THUMB_COLUMNS)
-                tags = [t.strip() for t in _pick(row, TAG_COLUMNS).split(",") if t.strip()]
-                records.append({
-                    "video": (path.parent / video).resolve(),
-                    "name": Path(video.replace("\\", "/")).name.lower(),
-                    "title": title,
-                    "description": _pick(row, DESC_COLUMNS).replace("\r\n", "\n"),
-                    "thumbnail": (path.parent / thumb).resolve() if thumb else None,
-                    "tags": tags,
-                    "language": _pick(row, LANG_COLUMNS),
-                    "x_text": _pick(row, X_COLUMNS),
-                })
-    except (OSError, UnicodeDecodeError, csv.Error):
+        records = _parse_csv(path) if path.suffix.lower() == ".csv" else _parse_json(path)
+    except (OSError, UnicodeDecodeError, ValueError, csv.Error):
         records = []
     with _lock:
         _cache[path] = (mtime, records)
     return records
 
 
-def _csv_files(folder: Path) -> list[Path]:
-    preferred = folder / "metadata.csv"
-    others = sorted(p for p in folder.glob("*.csv") if p.name.lower() != "metadata.csv")
-    return ([preferred] if preferred.is_file() else []) + others
+def _list_files(folder: Path) -> list[Path]:
+    preferred = [folder / name for name in ("metadata.csv", "upload-manifest.json") if (folder / name).is_file()]
+    others = sorted(
+        p for p in [*folder.glob("*.csv"), *folder.glob("*.json")]
+        if p not in preferred
+        # Library catalog, tool settings and per-video *_meta.json are never video lists.
+        and not p.name.startswith("_")
+        and not p.name.lower().endswith("_meta.json")
+    )
+    return preferred + others
 
 
-def find_csv_record(video: Path, extra_csv: Path | None = None) -> dict[str, Any] | None:
+def _thumbnail(record: dict[str, Any], video: Path) -> Path | None:
+    raw = record.get("thumbnail_raw") or ""
+    if not raw:
+        return None
+    # Relative to the list file, else (bulk JSON format) a name next to the video.
+    for candidate in (record["base"] / raw, video.parent / raw, video.parent / Path(raw).name):
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
+def find_record(video: Path, extra: Path | None = None) -> dict[str, Any] | None:
     video = video.resolve()
     folders = [video.parent, *list(video.parents)[1:PARENT_LEVELS + 1]]
-    files = ([extra_csv] if extra_csv else []) + [f for folder in folders for f in _csv_files(folder)]
-    for csv_file in files:
-        records = read_csv(csv_file)
+    files = ([extra] if extra else []) + [f for folder in folders for f in _list_files(folder)]
+    for list_file in files:
+        records = read_list(list_file)
         for record in records:
             if record["video"] == video:
                 return record
-        # Path in the CSV does not match (files moved): accept the name only if it is unique.
+        # Path in the list does not match (files moved): accept the name only if it is unique.
         by_name = [r for r in records if r["name"] == video.name.lower()]
         if len(by_name) == 1:
             return by_name[0]
@@ -116,7 +170,7 @@ def read_txt(path: Path) -> dict[str, Any] | None:
             "description": fields.get("description", ""), "tags": tags}
 
 
-def lookup(video: Path, extra_csv: Path | None = None) -> dict[str, Any] | None:
+def lookup(video: Path, extra: Path | None = None) -> dict[str, Any] | None:
     """Metadata for `video` from the sidecar files, or None. Keys: title, description, tags,
     thumbnail_prompt, and when known thumbnail (Path), language, x_text."""
     meta = video.with_name(video.stem + "_meta.json")
@@ -127,11 +181,10 @@ def lookup(video: Path, extra_csv: Path | None = None) -> dict[str, Any] | None:
             data = None
         if isinstance(data, dict) and str(data.get("title", "")).strip():
             return data
-    record = find_csv_record(video, extra_csv)
+    record = find_record(video, extra)
     if record:
-        result = dict(record)
-        if result.get("thumbnail") and not Path(result["thumbnail"]).is_file():
-            result["thumbnail"] = None
+        result = {k: v for k, v in record.items() if k not in ("thumbnail_raw", "base", "video", "name")}
+        result["thumbnail"] = _thumbnail(record, video)
         return result
     txt = video.with_suffix(".txt")
     if txt.is_file():

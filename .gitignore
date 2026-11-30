@@ -74,6 +74,7 @@ youtube_token.json
 client_secret*.json
 youtube_tokens/
 youtube_accounts.json
+youtube_analysis/
 api_keys.json
 api_keys.json.tmp
 

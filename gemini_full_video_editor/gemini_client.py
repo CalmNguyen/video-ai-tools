@@ -119,6 +119,7 @@ class GeminiJsonClient:
         model: str,
         logger: Callable[[str], None],
         cancel_event: threading.Event,
+        retry_quota: bool = True,
     ):
         ensure_google_genai()
         self.api_key = api_key.strip()
@@ -126,6 +127,7 @@ class GeminiJsonClient:
         self.model = model.strip()
         self.logger = logger
         self.cancel_event = cancel_event
+        self.retry_quota = retry_quota
 
     def generate_json(
         self,
@@ -162,6 +164,8 @@ class GeminiJsonClient:
                     continue
                 can_retry = attempt <= len(RETRY_DELAYS)
                 should_retry = retryable_error(exc) or "json" in str(exc).lower()
+                if is_quota_error(exc) and not self.retry_quota:
+                    should_retry = False
                 if not can_retry or not should_retry:
                     raise
                 delay = RETRY_DELAYS[attempt - 1]

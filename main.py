@@ -47,9 +47,19 @@ TOOLS = (
         ROOT / "gemini_srt_fixer.py",
     ),
     (
+        "Dịch nhiều file SRT bằng Gemini",
+        "Chọn ngôn ngữ, dịch batch song song, luân phiên Flash/Flash-Lite và rà xưng hô sau dịch.",
+        ROOT / "gemini_srt_translation.py",
+    ),
+    (
         "Video → SRT + Title/Desc/Thumbnail",
         "Tải nhiều video, Gemini lấy SRT rồi viết title, description, prompt thumbnail; gắn nhạc nền hàng loạt.",
         ROOT / "gemini_video_meta.py",
+    ),
+    (
+        "YouTube → Phân tích video bằng Gemini",
+        "Tải title, description, thumbnail và số liệu kênh YouTube; nhờ Gemini phân tích và đề xuất cải thiện.",
+        ROOT / "gemini_youtube_analysis.py",
     ),
     (
         "Ghép nhiều video thành video dài",
