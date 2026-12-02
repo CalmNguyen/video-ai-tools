@@ -13,9 +13,10 @@ from dataclasses import dataclass
 from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox, ttk
+from .paths import APP_DIR
 
 
-STORE_PATH = Path(__file__).resolve().parents[1] / "api_keys.json"
+STORE_PATH = APP_DIR / "api_keys.json"
 _lock = threading.Lock()
 
 

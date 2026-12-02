@@ -35,16 +35,16 @@ from .ttsforfree_localize import (
 )
 from .ui_fit import scroll_body
 from .voices import VoicePicker
+from .paths import APP_DIR, tool_command
 
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_ROOT = APP_DIR
 SETTINGS_PATH = PACKAGE_ROOT / "ttsforfree_localize.settings.json"
 # Key / endpoint already typed in the other TTS For Free tools.
 SHARED_KEY_SETTINGS = (
     (PACKAGE_ROOT / "gemini_srt_voiceover.settings.json", "api_key", "endpoint"),
     (PACKAGE_ROOT / "gemini_ttsforfree_video_tool.settings.json", "tts_api_key", "tts_endpoint"),
 )
-META_TOOL = PACKAGE_ROOT / "gemini_video_meta.py"
 MAX_PARALLEL = 5
 # Windows command lines stop at ~32k characters: pass folders instead of files above this.
 MAX_COMMAND_CHARS = 24_000
@@ -75,7 +75,7 @@ def open_meta_tool(videos: list[Path]) -> None:
     paths = [str(p) for p in videos]
     if sum(len(p) + 3 for p in paths) > MAX_COMMAND_CHARS:
         paths = list(dict.fromkeys(str(Path(p).parent) for p in paths))
-    subprocess.Popen([sys.executable, str(META_TOOL), *paths], cwd=str(PACKAGE_ROOT))
+    subprocess.Popen(tool_command("gemini_video_meta", *paths), cwd=str(PACKAGE_ROOT))
 
 
 class LocalizeDialog:

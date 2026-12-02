@@ -15,9 +15,10 @@ from typing import Iterable
 
 import tkinter as tk
 from tkinter import messagebox, ttk
+from .paths import APP_DIR
 
 
-STORE_PATH = Path(__file__).resolve().parents[1] / "voices.local.json"
+STORE_PATH = APP_DIR / "voices.local.json"
 NO_LANGUAGE = "Chưa rõ ngôn ngữ"
 LANGUAGES = (
     "Tiếng Việt",

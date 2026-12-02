@@ -51,6 +51,8 @@ from gemini_full_video_editor.ui_fit import scroll_body
 
 def _load_stdlib_copy_before_local_modules() -> None:
     """Prevent a neighboring copy.py file from shadowing Python's stdlib copy."""
+    if getattr(sys, "frozen", False):
+        return  # packaged .exe: no copy.py next to the code, and sys.path holds the bundle itself
     existing = sys.modules.get("copy")
     existing_file = getattr(existing, "__file__", "") if existing else ""
     local_copy_path = Path(__file__).resolve().with_name("copy.py")
@@ -148,7 +150,8 @@ def env_float(name: str, default: float) -> float:
     except (TypeError, ValueError):
         return default
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+# Packaged .exe: keep settings/outputs next to VideoAI.exe, not inside the bundle.
+SCRIPT_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 OUTPUT_ROOT = SCRIPT_DIR / "outputs"
 TEMP_ROOT = SCRIPT_DIR / "temp"
 SETTINGS_PATH = SCRIPT_DIR / "gemini_ttsforfree_video_tool.settings.json"

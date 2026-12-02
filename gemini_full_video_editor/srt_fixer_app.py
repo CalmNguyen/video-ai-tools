@@ -24,9 +24,10 @@ from .srt_fixer import (
     split_srt_and_notes,
 )
 from .srt_utils import read_text_file
+from .paths import APP_DIR
 
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_ROOT = APP_DIR
 SETTINGS_PATH = PACKAGE_ROOT / "gemini_srt_fixer.settings.json"
 EDITOR_SETTINGS_PATH = PACKAGE_ROOT / "gemini_ai_full_video_editor.settings.json"
 MODELS = FLASH_MODELS + tuple(model for model in DEFAULT_MODELS if model not in FLASH_MODELS)

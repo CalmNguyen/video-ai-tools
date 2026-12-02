@@ -33,9 +33,10 @@ from .silence_trim import (
     resolve_layout,
 )
 from .srt_utils import format_timestamp
+from .paths import APP_DIR
 
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_ROOT = APP_DIR
 SETTINGS_PATH = PACKAGE_ROOT / "silence_trimmer.settings.json"
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}

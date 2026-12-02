@@ -90,3 +90,4 @@ tiktok_tokens/
 
 # YouTube: list of OAuth client JSON files (local paths) per Google Cloud project
 youtube_clients.json
+build_log.txt

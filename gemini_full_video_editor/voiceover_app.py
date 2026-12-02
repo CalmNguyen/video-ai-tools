@@ -46,9 +46,10 @@ from .ttsforfree_srt import (
 )
 from .voiceover import MixOptions, mix_voiceover, srt_fingerprint
 from .voices import VoicePicker
+from .paths import APP_DIR
 
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_ROOT = APP_DIR
 SETTINGS_PATH = PACKAGE_ROOT / "gemini_srt_voiceover.settings.json"
 TTS_TOOL_SETTINGS_PATH = PACKAGE_ROOT / "gemini_ttsforfree_video_tool.settings.json"
 VIDEO_TYPES = (

@@ -21,9 +21,10 @@ from typing import Any, Callable
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
+from .paths import APP_DIR
 
 
-SETTINGS_PATH = Path(__file__).resolve().parents[1] / "videoai_ui.settings.json"
+SETTINGS_PATH = APP_DIR / "videoai_ui.settings.json"
 LANG_VI = "vi"
 LANG_EN = "en"
 LANGUAGES = {LANG_VI: "Tiếng Việt", LANG_EN: "English"}

@@ -42,6 +42,8 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 def _load_stdlib_copy_before_local_modules() -> None:
     """Prevent a neighboring copy.py from shadowing Python's stdlib module."""
+    if getattr(sys, "frozen", False):
+        return  # packaged .exe: no copy.py next to the code, and sys.path holds the bundle itself
     existing = sys.modules.get("copy")
     existing_file = getattr(existing, "__file__", "") if existing else ""
     local_copy = Path(__file__).resolve().with_name("copy.py")
@@ -79,7 +81,8 @@ from gemini_full_video_editor.srt_utils import write_srt as write_generated_srt 
 from gemini_full_video_editor.upload_dialog import items_from_short_plans, open_upload_dialog  # noqa: E402
 from gemini_full_video_editor.ui_fit import scroll_body  # noqa: E402
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+# Packaged .exe: keep settings/outputs next to VideoAI.exe, not inside the bundle.
+SCRIPT_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 SETTINGS_PATH = SCRIPT_DIR / "gemini_video_short_cutter.settings.json"
 DEFAULT_OUTPUT_DIR = SCRIPT_DIR / "short_outputs"
 DEFAULT_MODELS = (

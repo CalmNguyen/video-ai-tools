@@ -15,6 +15,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from gemini_full_video_editor import i18n
+from gemini_full_video_editor.paths import APP_DIR, FROZEN, TOOL_FLAG, tool_command
 from gemini_full_video_editor.ui_fit import scroll_body
 
 
@@ -146,18 +147,56 @@ class LauncherApp:
             self.status_var.set("Chọn một tool để mở.")
 
     def _launch(self, script: Path, title: str) -> None:
-        if not script.is_file():
-            messagebox.showerror("Không tìm thấy tool", f"Thiếu file:\n{script}")
-            return
+        if FROZEN:
+            if script.parent != ROOT:
+                # Needs PySide6 + yt-dlp, which the .exe does not bundle.
+                messagebox.showinfo(
+                    "Chưa có trong bản .exe",
+                    "Tool này chỉ chạy được từ mã nguồn (python main.py), cần: pip install PySide6 yt-dlp.",
+                )
+                return
+            command, cwd = tool_command(script.stem), APP_DIR
+        else:
+            if not script.is_file():
+                messagebox.showerror("Không tìm thấy tool", f"Thiếu file:\n{script}")
+                return
+            command, cwd = [sys.executable, str(script)], script.parent
         try:
-            subprocess.Popen([sys.executable, str(script)], cwd=str(script.parent))
+            subprocess.Popen(command, cwd=str(cwd))
         except OSError as exc:
             messagebox.showerror("Không mở được tool", str(exc))
             return
         self.status_var.set(f"Đã mở: {title}")
 
 
+def run_tool(module: str, args: list[str]) -> None:
+    """Packaged .exe: `VideoAI.exe --tool gemini_video_meta [args]` runs that tool's script."""
+    import runpy
+
+    if module not in {script.stem for _title, _description, script in TOOLS if script.parent == ROOT}:
+        raise SystemExit(f"Unknown tool: {module}")
+    sys.argv = [module, *args]
+    runpy.run_module(module, run_name="__main__", alter_sys=True)
+
+
+def hide_child_consoles() -> None:
+    """Packaged .exe has no console, so every ffmpeg/ffprobe call would flash a black window."""
+    if not FROZEN or sys.platform != "win32":
+        return
+    original = subprocess.Popen.__init__
+
+    def init(self: subprocess.Popen, *args: object, **kwargs: object) -> None:
+        kwargs.setdefault("creationflags", subprocess.CREATE_NO_WINDOW)
+        original(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    subprocess.Popen.__init__ = init  # type: ignore[method-assign]
+
+
 def main() -> None:
+    hide_child_consoles()
+    if len(sys.argv) >= 3 and sys.argv[1] == TOOL_FLAG:
+        run_tool(sys.argv[2], sys.argv[3:])
+        return
     root = tk.Tk()
     LauncherApp(root)
     root.mainloop()

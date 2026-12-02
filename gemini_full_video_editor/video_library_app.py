@@ -42,9 +42,10 @@ from .video_library import (
     scan,
 )
 from .youtube_upload import studio_url
+from .paths import APP_DIR
 
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_ROOT = APP_DIR
 SETTINGS_PATH = PACKAGE_ROOT / "video_library.settings.json"
 MAX_RECENT = 10
 

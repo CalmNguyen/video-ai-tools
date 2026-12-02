@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
+from .paths import APP_DIR
 
 try:
     from google.auth.exceptions import TransportError
@@ -39,7 +40,7 @@ except ImportError:  # Reported with a friendly error when the uploader is used.
     build = None  # type: ignore[assignment]
 
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_ROOT = APP_DIR
 TOKENS_DIR = PACKAGE_ROOT / "youtube_tokens"
 ACCOUNTS_PATH = PACKAGE_ROOT / "youtube_accounts.json"
 # Token of the single-account version; it becomes the first saved account.

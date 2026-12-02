@@ -32,9 +32,10 @@ from .semantic_aligner import SemanticAligner
 from .settings import DEFAULT_MODELS, FLASH_MODELS, SettingsStore
 from .srt_fixer_app import SrtFixerWindow
 from .srt_utils import format_timestamp, parse_srt, read_srt, read_text_file, write_srt
+from .paths import APP_DIR
 
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_ROOT = APP_DIR
 SETTINGS_PATH = PACKAGE_ROOT / "gemini_ai_full_video_editor.settings.json"
 DEFAULT_OUTPUT_DIR = PACKAGE_ROOT / "full_video_outputs"
 SRT_MODELS = FLASH_MODELS

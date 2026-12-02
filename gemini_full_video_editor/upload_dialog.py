@@ -95,13 +95,9 @@ def size_text(path: Path) -> str:
 
 
 def find_thumbnail(video: Path) -> Path | None:
-    """An image next to the video with the same name is used as its thumbnail."""
-    for suffix in (".jpg", ".jpeg", ".png"):
-        for name in (video.stem + suffix, video.stem + "_thumbnail" + suffix, video.stem + "_thumb" + suffix):
-            candidate = video.with_name(name)
-            if candidate.is_file():
-                return candidate
-    return None
+    """An image next to the video with the same name (or the name of the video it was made from,
+    for `<name>_music.mp4` and the like) is used as its thumbnail."""
+    return sidecar_meta.find_thumbnail(video)
 
 
 def open_upload_dialog(parent: tk.Misc, items: Sequence[UploadItem], source: str = "") -> None:

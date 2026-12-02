@@ -28,9 +28,10 @@ from typing import Any, Callable
 
 from . import sidecar_meta, tiktok_upload, x_upload
 from .youtube_upload import load_history
+from .paths import APP_DIR
 
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_ROOT = APP_DIR
 CATALOG_NAME = "_video_library.json"
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
 # Intermediate render folders of the tools: parts, assembled.mkv... are not videos to manage.
@@ -485,7 +486,7 @@ def scan(
              for name in (stem + suffix, stem + "_thumbnail" + suffix, stem + "_thumb" + suffix)
              if entry.path.with_name(name).is_file()),
             side.get("thumbnail") if side and isinstance(side.get("thumbnail"), Path) else None,
-        )
+        ) or sidecar_meta.find_thumbnail(entry.path)  # <name>_music.mp4 → <name>.jpg
         key = f"{entry.path}|{entry.size}".lower()
         loose = (entry.path.name.lower(), str(entry.size))
         entry.youtube_id = youtube_exact.get(key) or youtube_loose.get(loose, "")

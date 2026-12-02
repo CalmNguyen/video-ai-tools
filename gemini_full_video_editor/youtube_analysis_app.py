@@ -27,8 +27,9 @@ from .youtube_analysis import (
     save_analysis,
 )
 from .youtube_upload import Account, load_accounts
+from .paths import APP_DIR
 
-SETTINGS_PATH = Path(__file__).resolve().parents[1] / "youtube_analysis.settings.json"
+SETTINGS_PATH = APP_DIR / "youtube_analysis.settings.json"
 MODELS = DEFAULT_MODELS
 
 

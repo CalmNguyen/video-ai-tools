@@ -32,8 +32,9 @@ from .srt_translation import (
 )
 from .srt_utils import read_text_file
 from .ui_fit import scroll_body
+from .paths import APP_DIR
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_ROOT = APP_DIR
 SETTINGS_PATH = PACKAGE_ROOT / "gemini_srt_translation.settings.json"
 MODEL_ROTATION = (
     "gemini-3.8-flash",

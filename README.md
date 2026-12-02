@@ -24,9 +24,22 @@ Hướng dẫn: [ttsforfree.com/vi/claude-tts-connector](https://ttsforfree.com/
 > a plain chat message, no code needed.
 > Setup guide: [ttsforfree.com/en/claude-tts-connector](https://ttsforfree.com/en/claude-tts-connector/)
 
+## Tải bản .exe (Windows, không cần cài Python)
+
+1. Vào [Releases](https://github.com/CalmNguyen/video-ai-tools/releases/latest), tải `VideoAI-win64.zip`.
+2. Giải nén, mở `VideoAI.exe`. Windows có thể báo "Windows protected your PC" vì exe chưa ký số:
+   bấm **More info → Run anyway**.
+3. Cài FFmpeg (một lần): mở PowerShell, chạy `winget install Gyan.FFmpeg`, rồi mở lại VideoAI.
+
+Settings, API key, token YouTube được lưu cạnh `VideoAI.exe`; bản mới thì giải nén đè lên thư mục
+cũ là giữ nguyên dữ liệu. Bản .exe có mọi tool trừ "Tải video" (cần chạy từ mã nguồn).
+
+Tự build: `python build_exe.py` (tự tạo venv sạch trong `build/`, kết quả ở `dist/`).
+
 ## Mở tool
 
-Chạy một file duy nhất rồi chọn tool trong cửa sổ launcher:
+Chạy từ mã nguồn: `pip install -r requirements.txt` (cần cả FFmpeg trong PATH), rồi chạy một
+file duy nhất và chọn tool trong cửa sổ launcher:
 
 ```powershell
 python main.py

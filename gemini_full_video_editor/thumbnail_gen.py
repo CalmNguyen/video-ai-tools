@@ -13,6 +13,7 @@ from typing import Callable
 from .api_keys import ensure_key, is_quota_error, keys_for, next_fallback, note_for
 from .gemini_client import ensure_google_genai, genai, retryable_error, types
 from .media_utils import probe_media
+from .paths import APP_DIR
 
 try:
     import requests
@@ -39,7 +40,7 @@ FAL_TIMEOUT_SECONDS = 180
 # Kept small for fast uploads; thumbnails.set itself takes up to 50 MB since 2026-09.
 MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024
 # The TTSForFree tool kept its fal.ai key in its own settings before the shared key store.
-LEGACY_FAL_SETTINGS = Path(__file__).resolve().parents[1] / "gemini_ttsforfree_video_tool.settings.json"
+LEGACY_FAL_SETTINGS = APP_DIR / "gemini_ttsforfree_video_tool.settings.json"
 
 
 def provider_of(model_label: str) -> str:

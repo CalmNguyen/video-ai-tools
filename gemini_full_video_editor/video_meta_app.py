@@ -26,9 +26,10 @@ from .silence_trim import MusicOptions
 from .srt_utils import parse_srt, read_srt, read_text_file, write_srt
 from .upload_dialog import items_from_meta, open_upload_dialog
 from .video_metadata import LANGUAGE_AUTO, LANGUAGES, VideoMetadata, generate_video_metadata
+from .paths import APP_DIR
 
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_ROOT = APP_DIR
 SETTINGS_PATH = PACKAGE_ROOT / "gemini_video_meta.settings.json"
 EDITOR_SETTINGS_PATH = PACKAGE_ROOT / "gemini_ai_full_video_editor.settings.json"
 MODELS = FLASH_MODELS + tuple(model for model in DEFAULT_MODELS if model not in FLASH_MODELS)

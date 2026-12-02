@@ -13,6 +13,8 @@ from typing import Any, Callable
 
 def _load_stdlib_copy_before_google_modules() -> None:
     """Prevent this repository's copy.py from shadowing Python's stdlib copy."""
+    if getattr(sys, "frozen", False):
+        return  # packaged .exe: no copy.py next to the code, and sys.path holds the bundle itself
     existing = sys.modules.get("copy")
     existing_file = getattr(existing, "__file__", "") if existing else ""
     repository_copy = Path(__file__).resolve().parents[1] / "copy.py"
