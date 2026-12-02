@@ -170,9 +170,55 @@ def read_txt(path: Path) -> dict[str, Any] | None:
             "description": fields.get("description", ""), "tags": tags}
 
 
+# Added to the file name by the tools that make a new video from an old one: background music
+# (_music), silence trimmer (_trimmed, _trimmed_9x16), SRT voice-over (_voiced, _voiced_9x16)...
+DERIVED_SUFFIXES = {
+    "music", "trimmed", "voiced", "voice", "9x16", "vertical", "dub", "dubbed", "final", "edited", "fixed",
+}
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
+
+
+def base_stems(stem: str) -> list[str]:
+    """`stem`, then the same name with tool suffixes taken off one by one:
+    '01-compare-1_trimmed_9x16_music' → [..., '01-compare-1_trimmed_9x16', '01-compare-1_trimmed', '01-compare-1']."""
+    stems = [stem]
+    current = stem
+    while "_" in current:
+        head, _, tail = current.rpartition("_")
+        if not head or tail.lower() not in DERIVED_SUFFIXES:
+            break
+        current = head
+        stems.append(current)
+    return stems
+
+
+def find_thumbnail(video: Path) -> Path | None:
+    """Image next to the video named like it (or like the video it was made from)."""
+    for stem in base_stems(video.stem):
+        for suffix in IMAGE_SUFFIXES:
+            for name in (stem + suffix, stem + "_thumbnail" + suffix, stem + "_thumb" + suffix):
+                candidate = video.with_name(name)
+                if candidate.is_file():
+                    return candidate
+    return None
+
+
 def lookup(video: Path, extra: Path | None = None) -> dict[str, Any] | None:
     """Metadata for `video` from the sidecar files, or None. Keys: title, description, tags,
-    thumbnail_prompt, and when known thumbnail (Path), language, x_text."""
+    thumbnail_prompt, and when known thumbnail (Path), language, x_text.
+
+    A video made by another tool (`<name>_music.mp4`, `<name>_trimmed_9x16.mp4`...) without
+    metadata of its own gets the metadata of `<name>.mp4`."""
+    for stem in base_stems(video.stem):
+        result = _lookup_one(video.with_name(stem + video.suffix), extra)
+        if result:
+            if not isinstance(result.get("thumbnail"), Path):
+                result = {**result, "thumbnail": find_thumbnail(video)}
+            return result
+    return None
+
+
+def _lookup_one(video: Path, extra: Path | None) -> dict[str, Any] | None:
     meta = video.with_name(video.stem + "_meta.json")
     if meta.is_file():
         try:
