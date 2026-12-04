@@ -392,7 +392,7 @@ def friendly_error(raw_error: str) -> str:
         return "This video is private or requires authentication."
     if any(token in text for token in ("sign in", "login required", "log in", "cookies are needed")):
         return "This website requires login. Try enabling browser cookies."
-    if "unsupported url" in text or "no suitable extractor" in text:
+    if "unsupported url" in text or "no suitable extractor" in text or "generic information extractor" in text:
         return "This website or URL is not currently supported."
     if any(token in text for token in ("video unavailable", "not available", "has been removed")):
         return "This video is unavailable."
@@ -417,6 +417,22 @@ def friendly_error(raw_error: str) -> str:
     if "permission denied" in text or "access is denied" in text:
         return "The destination is not writable. Choose another download folder."
     return "The operation failed. Open Show details for technical information."
+
+
+def is_browser_cookie_error(raw_error: str) -> bool:
+    """Chrome/Edge lock (and app-bound encrypt) their cookie database while running, so
+    --cookies-from-browser often fails although the video itself needs no login."""
+    text = raw_error.lower()
+    return any(
+        token in text
+        for token in (
+            "cookie database",
+            "failed to decrypt",
+            "app-bound",
+            "could not find",  # browser profile not installed
+            "cookies-from-browser",
+        )
+    ) and "cookie" in text
 
 
 def format_duration(seconds: Any) -> str:
@@ -470,13 +486,25 @@ def numeric(value: str, default: Optional[float] = None) -> Optional[float]:
         return default
 
 
+def normalize_url(url: str) -> str:
+    """Rewrite links yt-dlp does not recognise into their canonical form, e.g. Bilibili's
+    language pages (bilibili.com/en/video/BV...) -> bilibili.com/video/BV...."""
+    match = re.match(
+        r"(?i)^https?://(?:www\.|m\.)?bilibili\.com/(?:[a-z]{2}(?:-[a-z]{2,4})?/)+(video/[^?#]+)(.*)$",
+        url,
+    )
+    if match:
+        return f"https://www.bilibili.com/{match.group(1)}{match.group(2)}"
+    return url
+
+
 def extract_urls(text: str) -> list[str]:
     candidates = re.findall(r"https?://[^\s<>\"]+", text, flags=re.IGNORECASE)
     if not candidates and text.strip():
         candidates = [text.strip()]
     result: list[str] = []
     for candidate in candidates:
-        candidate = candidate.strip()
+        candidate = normalize_url(candidate.strip())
         parsed = urlparse(candidate)
         if parsed.scheme.lower() in {"http", "https"} and parsed.netloc and candidate not in result:
             result.append(candidate)
@@ -571,6 +599,9 @@ class YtDlpService:
             "--no-playlist",
             "--encoding",
             "utf-8",
+            # Some CDNs (Bilibili's) answer 403 to a plain GET and only serve Range requests.
+            "--http-chunk-size",
+            "10M",
             "--progress",
             "--progress-template",
             (
@@ -613,19 +644,15 @@ class YtDlpService:
                 ]
             )
         else:
+            # "res" is the shorter side, so 720p also means 720x1280 for vertical videos.
             height = None if job.video_quality == "Best" else job.video_quality.removesuffix("p")
-            if height:
-                selector = (
-                    f"bv*[height<={height}][ext=mp4]+ba[ext=m4a]/"
-                    f"b[height<={height}][ext=mp4]/"
-                    f"bv*[height<={height}]+ba/b[height<={height}]/b"
-                )
-            else:
-                selector = "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"
+            sort = f"res:{height},ext:mp4:m4a" if height else "ext:mp4:m4a"
             command.extend(
                 [
                     "--format",
-                    selector,
+                    "bv*+ba/b",
+                    "--format-sort",
+                    sort,
                     "--merge-output-format",
                     "mp4",
                     "--remux-video",
@@ -719,33 +746,40 @@ class AnalyzeWorker(QObject):
             self.finished.emit(False, {}, "yt-dlp is not installed.", detail)
             return
         try:
-            command = self.service.analyze_command(
-                self.url, self.use_browser, self.browser, self.cookie_file
-            )
-            logger.info("Analyzing URL with yt-dlp")
-            env = os.environ.copy()
-            env["PYTHONIOENCODING"] = "utf-8"
-            process = subprocess.Popen(
-                command,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                shell=False,
-                env=env,
-                **popen_options(),
-            )
-            with self._lock:
-                self._process = process
-            stdout, stderr = process.communicate()
-            with self._lock:
-                self._process = None
-            if self._cancelled.is_set():
-                self.finished.emit(False, {}, "Analysis cancelled.", "Analysis was cancelled.")
-                return
-            if process.returncode != 0:
+            use_browser = self.use_browser
+            while True:
+                command = self.service.analyze_command(
+                    self.url, use_browser, self.browser, self.cookie_file
+                )
+                logger.info("Analyzing URL with yt-dlp")
+                env = os.environ.copy()
+                env["PYTHONIOENCODING"] = "utf-8"
+                process = subprocess.Popen(
+                    command,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    shell=False,
+                    env=env,
+                    **popen_options(),
+                )
+                with self._lock:
+                    self._process = process
+                stdout, stderr = process.communicate()
+                with self._lock:
+                    self._process = None
+                if self._cancelled.is_set():
+                    self.finished.emit(False, {}, "Analysis cancelled.", "Analysis was cancelled.")
+                    return
+                if process.returncode == 0:
+                    break
                 details = (stderr or stdout or "yt-dlp exited with an unknown error.").strip()
+                if use_browser and not self.cookie_file and is_browser_cookie_error(details):
+                    logger.warning("Browser cookies unreadable; retrying analysis without cookies")
+                    use_browser = False
+                    continue
                 self.finished.emit(False, {}, friendly_error(details), details)
                 return
             metadata = json.loads(stdout)
@@ -818,6 +852,15 @@ class DownloadWorker(QObject):
         return True
 
     def run(self) -> None:
+        while True:
+            retry_without_cookies = self._run_once()
+            if not retry_without_cookies:
+                return
+            logger.warning("Browser cookies unreadable; retrying download without cookies (%s)", self.job.job_id[:8])
+            self.job.use_browser_cookies = False
+
+    def _run_once(self) -> bool:
+        """Run yt-dlp once. Returns True when it should be retried without browser cookies."""
         details: list[str] = []
         output_path = ""
         try:
@@ -873,6 +916,8 @@ class DownloadWorker(QObject):
             elif return_code == 0:
                 logger.info("Download completed (%s)", self.job.job_id[:8])
                 self.finished.emit(self.job.job_id, "Completed", "", full_details, output_path)
+            elif self.job.use_browser_cookies and not self.job.cookie_file and is_browser_cookie_error(full_details):
+                return True
             else:
                 error = friendly_error(full_details)
                 logger.warning("Download failed (%s): %s", self.job.job_id[:8], error)
@@ -885,6 +930,7 @@ class DownloadWorker(QObject):
             status = "Cancelled" if self._cancelled.is_set() else "Failed"
             error = "Download cancelled." if status == "Cancelled" else friendly_error(full_details)
             self.finished.emit(self.job.job_id, status, error, full_details, output_path)
+        return False
 
 
 class DownloadManager(QObject):
