@@ -187,6 +187,23 @@ def refresh_history(
     errors: list[str] = []
     changed: dict[str, str] = {}
     for open_id, keys in waiting.items():
+        if open_id.startswith("zernio:"):
+            # Posted through Zernio: its own API knows the state, no TikTok app involved.
+            from . import zernio_upload
+
+            for key in keys:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Stopped by user.")
+                try:
+                    status = zernio_upload.post_status(str(history[key]["publish_id"]))
+                except Exception as exc:
+                    errors.append(f"Zernio: {str(exc).splitlines()[0]}")
+                    break
+                checked += 1
+                if status != history[key].get("status"):
+                    posted += status == "PUBLISH_COMPLETE"
+                    changed[key] = status
+            continue
         account = accounts.get(open_id)
         if account is None:
             errors.append(f"{len(keys)} draft của tài khoản TikTok đã xóa khỏi tool, bỏ qua.")

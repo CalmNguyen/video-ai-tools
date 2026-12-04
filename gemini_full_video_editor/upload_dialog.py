@@ -56,7 +56,8 @@ from .youtube_upload import (
     studio_url,
     sync_account,
 )
-from . import sidecar_meta, tiktok_upload, x_upload
+from . import sidecar_meta, tiktok_upload, x_upload, zernio_upload
+from .zernio_upload import ZernioAccount, ZernioStop, ZernioTikTokClient
 from .metadata_export import to_json, to_text, video_record
 from .tiktok_upload import PENDING_LIMIT as TIKTOK_PENDING_LIMIT
 from .tiktok_upload import TIKTOK_GUIDE, TikTokAccount, TikTokClient, TikTokLimitError
@@ -176,7 +177,9 @@ class UploadDialog:
         self.tiktok_on_var = tk.BooleanVar(value=False)
         self.tiktok_accounts: list[TikTokAccount] = []
         self.tiktok_account: TikTokAccount | None = None
-        self.tiktok_client: TikTokClient | None = None
+        self.tiktok_client: TikTokClient | ZernioTikTokClient | None = None
+        # iid -> (caption, scheduled time) fixed when Upload is pressed (Zernio TikTok posts).
+        self._tiktok_plan: dict[str, tuple[str, str]] = {}
         self.tiktok_account_var = tk.StringVar()
         self.tiktok_status_var = tk.StringVar(value="Chưa đăng nhập TikTok")
         self._saved_tiktok_account = ""
@@ -312,7 +315,8 @@ class UploadDialog:
         line = ttk.Frame(plan)
         line.pack(fill="x")
         ttk.Checkbutton(
-            line, text="Lên lịch (video để Riêng tư, tự công khai đúng giờ)", variable=self.schedule_on_var
+            line, text="Lên lịch (YouTube: Riêng tư rồi tự công khai; TikTok qua Zernio: tự đăng đúng giờ)",
+            variable=self.schedule_on_var
         ).pack(side="left")
         ttk.Label(line, text="Bắt đầu từ ngày").pack(side="left", padx=(12, 4))
         ttk.Entry(line, textvariable=self.start_var, width=12).pack(side="left")
@@ -1029,7 +1033,7 @@ class UploadDialog:
         box = ttk.LabelFrame(
             top,
             labelwidget=ttk.Checkbutton(
-                top, text="Gửi draft lên TikTok", variable=self.tiktok_on_var, command=self._on_platforms_changed
+                top, text="Đăng TikTok", variable=self.tiktok_on_var, command=self._on_platforms_changed
             ),
             padding=6,
         )
@@ -1042,16 +1046,20 @@ class UploadDialog:
         self.tiktok_login_button = ttk.Button(box, text="Thêm tài khoản TikTok...", command=self._add_tiktok_account)
         self.tiktok_login_button.grid(row=0, column=2, padx=(6, 0))
         ttk.Button(box, text="Xóa", command=self._remove_tiktok_account).grid(row=0, column=3, padx=(6, 0))
-        ttk.Button(box, text="Cài đặt TikTok + hướng dẫn...", command=self._tiktok_settings).grid(
-            row=1, column=0, columnspan=4, sticky="w", pady=(4, 0)
+        setup = ttk.Frame(box)
+        setup.grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        ttk.Button(setup, text="Dùng Zernio (không cần app TikTok)...", command=self._zernio_settings).pack(side="left")
+        ttk.Button(setup, text="Cài đặt TikTok API + hướng dẫn...", command=self._tiktok_settings).pack(
+            side="left", padx=(6, 0)
         )
         ttk.Label(box, textvariable=self.tiktok_status_var, font=("Segoe UI", 10, "bold")).grid(
             row=2, column=0, columnspan=4, sticky="w", pady=(4, 0)
         )
         ttk.Label(
             box,
-            text=f"Video vào hộp thư app TikTok thành bản nháp: mở app, viết caption rồi đăng. "
-            f"Tối đa {TIKTOK_PENDING_LIMIT} draft chờ đăng / 24 giờ.",
+            text=f"[Zernio]: đăng thẳng lên TikTok với caption = title + hashtag (hoặc nội dung bài X), "
+            f"tối đa 15 video / 24 giờ. TikTok API riêng: video vào hộp thư app thành bản nháp, "
+            f"tối đa {TIKTOK_PENDING_LIMIT} draft chờ đăng / 24 giờ.",
             foreground="#666",
             wraplength=420,
         ).grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
@@ -1103,15 +1111,93 @@ class UploadDialog:
 
         ttk.Button(buttons, text="Lưu", command=save).pack(side="left", padx=(6, 0))
 
+    def _zernio_settings(self) -> None:
+        """API key of zernio.com + post mode; loads the TikTok accounts connected there."""
+        settings = zernio_upload.load_settings()
+        window = tk.Toplevel(self.window)
+        window.title("TikTok qua Zernio")
+        window.transient(self.window)
+        frame = ttk.Frame(window, padding=12)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(1, weight=1)
+        ttk.Label(
+            frame,
+            text="1. Tạo tài khoản zernio.com, kết nối TikTok trong dashboard (Connect account).\n"
+            "2. Vào API keys, tạo key (dạng sk_...) rồi dán vào đây.\n"
+            "3. Bấm 'Kết nối + tải tài khoản': các tài khoản TikTok hiện trong danh sách với tiền tố [Zernio].",
+            justify="left",
+        ).grid(row=0, column=0, columnspan=3, sticky="w")
+        key_var = tk.StringVar(value=str(settings.get("api_key", "")))
+        ttk.Label(frame, text="Zernio API key").grid(row=1, column=0, sticky="w", pady=(10, 0), padx=(0, 6))
+        key_entry = ttk.Entry(frame, textvariable=key_var, show="*", width=60)
+        key_entry.grid(row=1, column=1, sticky="ew", pady=(10, 0))
+        show = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            frame, text="Hiện", variable=show, command=lambda: key_entry.configure(show="" if show.get() else "*")
+        ).grid(row=1, column=2, padx=(6, 0), pady=(10, 0))
+        mode_var = tk.StringVar(value=str(settings.get("mode") or zernio_upload.MODE_PUBLISH))
+        ttk.Label(frame, text="Khi đăng").grid(row=2, column=0, sticky="nw", pady=(8, 0), padx=(0, 6))
+        modes = ttk.Frame(frame)
+        modes.grid(row=2, column=1, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Radiobutton(modes, text="Đăng công khai ngay", value=zernio_upload.MODE_PUBLISH, variable=mode_var).pack(anchor="w")
+        ttk.Radiobutton(
+            modes, text="Gửi vào hộp nháp app TikTok (tự đăng trong app; tối đa 5 nháp / 24 giờ)",
+            value=zernio_upload.MODE_DRAFT, variable=mode_var,
+        ).pack(anchor="w")
+        status_var = tk.StringVar(value=f"Đã có {len(zernio_upload.load_accounts())} tài khoản TikTok qua Zernio.")
+        ttk.Label(frame, textvariable=status_var, foreground="#555").grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=3, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        ttk.Button(buttons, text="Mở Zernio API keys", command=lambda: webbrowser.open(zernio_upload.DASHBOARD_URL)).pack(side="left")
+
+        def connect() -> None:
+            key = key_var.get().strip()
+            if not key:
+                messagebox.showerror("Thiếu API key", "Dán Zernio API key trước.", parent=window)
+                return
+            status_var.set("Đang kết nối Zernio...")
+
+            def run() -> None:
+                try:
+                    accounts = zernio_upload.ZernioApi(key).tiktok_accounts()
+                except Exception as exc:
+                    window.after(0, lambda: status_var.set(f"Lỗi: {exc}"))
+                    return
+                data = {**zernio_upload.load_settings(), "api_key": key, "mode": mode_var.get(),
+                        "accounts": [{"id": a.account_id, "name": a.display_name} for a in accounts]}
+                zernio_upload.save_settings(data)
+
+                def done() -> None:
+                    if not accounts:
+                        status_var.set("Key đúng nhưng chưa có tài khoản TikTok nào kết nối trên Zernio.")
+                        return
+                    status_var.set(f"Đã tải {len(accounts)} tài khoản TikTok: " + ", ".join(a.display_name for a in accounts))
+                    if not self.closed:
+                        self._load_tiktok_accounts()
+
+                window.after(0, done)
+
+            threading.Thread(target=run, daemon=True).start()
+
+        def save_mode() -> None:
+            zernio_upload.save_settings({**zernio_upload.load_settings(), "api_key": key_var.get().strip(), "mode": mode_var.get()})
+            # A connected Zernio client keeps its settings: reconnect so the new mode applies.
+            if isinstance(self.tiktok_account, ZernioAccount):
+                self._select_tiktok_account(self.tiktok_account)
+            window.destroy()
+
+        ttk.Button(buttons, text="Kết nối + tải tài khoản", command=connect).pack(side="left", padx=(6, 0))
+        ttk.Button(buttons, text="Lưu + đóng", command=save_mode).pack(side="left", padx=(6, 0))
+
     def _load_tiktok_accounts(self) -> None:
-        self.tiktok_accounts = tiktok_upload.load_accounts()
+        self.tiktok_accounts = [*tiktok_upload.load_accounts(), *zernio_upload.load_accounts()]
         self._refresh_tiktok_accounts()
         if not self.tiktok_accounts:
             client_key, _secret = tiktok_upload.load_app()
             self.tiktok_status_var.set(
                 "Chưa có tài khoản TikTok: bấm 'Thêm tài khoản TikTok...'"
                 if client_key
-                else "Chưa cài đặt TikTok: bấm 'Cài đặt TikTok + hướng dẫn...'"
+                else "Chưa cài đặt TikTok: bấm 'Dùng Zernio...' (dễ nhất) hoặc 'Cài đặt TikTok API...'"
             )
             return
         saved = next((a for a in self.tiktok_accounts if a.open_id == self._saved_tiktok_account), self.tiktok_accounts[0])
@@ -1125,6 +1211,8 @@ class UploadDialog:
         account = next((a for a in self.tiktok_accounts if a.label() == self.tiktok_account_var.get()), None)
         if account and account is not self.tiktok_account:
             self._select_tiktok_account(account)
+            # Zernio accounts take part in the batch schedule, the TikTok API ones do not.
+            self._schedule_soon()
 
     def _select_tiktok_account(self, account: TikTokAccount) -> None:
         """Saved token: refreshed in the background, no browser."""
@@ -1142,7 +1230,10 @@ class UploadDialog:
 
         def run() -> None:
             try:
-                client = TikTokClient(self._log, account)
+                client = (
+                    ZernioTikTokClient(self._log, account) if isinstance(account, ZernioAccount)
+                    else TikTokClient(self._log, account)
+                )
                 client.connect()
             except Exception as exc:
                 self.events.put(("tiktok_error", (account, str(exc))))
@@ -1187,7 +1278,17 @@ class UploadDialog:
             parent=self.window,
         ):
             return
-        tiktok_upload.remove_account(self.tiktok_account, self.tiktok_accounts)
+        if isinstance(self.tiktok_account, ZernioAccount):
+            # Only forgotten by the tool; it stays connected on zernio.com.
+            settings = zernio_upload.load_settings()
+            settings["accounts"] = [
+                item for item in settings.get("accounts", [])
+                if not (isinstance(item, dict) and item.get("id") == self.tiktok_account.account_id)
+            ]
+            zernio_upload.save_settings(settings)
+            self.tiktok_accounts.remove(self.tiktok_account)
+        else:
+            tiktok_upload.remove_account(self.tiktok_account, self.tiktok_accounts)
         self.tiktok_account = None
         self.tiktok_client = None
         self.tiktok_status_var.set("Chưa chọn tài khoản TikTok")
@@ -1284,17 +1385,28 @@ class UploadDialog:
         self.schedule_on_var.set(True)
         self._recompute_schedule()
 
+    def _zernio_tiktok(self) -> bool:
+        """TikTok ticked with a Zernio account: posts can be scheduled like YouTube."""
+        return bool(self.tiktok_on_var.get()) and isinstance(self.tiktok_account, ZernioAccount)
+
     def _recompute_schedule(self) -> None:
         """Give every ticked video the next slot, in list order."""
         self._schedule_job = None
-        ticked = [
-            iid for iid in self.tree.get_children() if self.items[iid].selected and not self.items[iid].video_id
-        ]
+        if self.youtube_on_var.get() or not self._zernio_tiktok():
+            ticked = [
+                iid for iid in self.tree.get_children() if self.items[iid].selected and not self.items[iid].video_id
+            ]
+        else:
+            # TikTok through Zernio only: every ticked video not yet sent to TikTok gets a slot.
+            ticked = [
+                iid for iid in self.tree.get_children()
+                if self.items[iid].selected and not self.items[iid].tiktok_publish_id
+            ]
         for iid, item in self.items.items():
-            if not item.video_id:
+            if not item.video_id or iid in ticked:
                 item.publish_at = ""
         self.schedule_error = ""
-        if self.schedule_on_var.get() and self.youtube_on_var.get() and ticked:
+        if self.schedule_on_var.get() and (self.youtube_on_var.get() or self._zernio_tiktok()) and ticked:
             try:
                 days = self._days()
                 if not days:
@@ -1873,7 +1985,7 @@ class UploadDialog:
             options = self._options()
             # Slots are taken again now, so none of them has slipped into the past.
             self._recompute_schedule()
-            if youtube and self.schedule_on_var.get() and self.schedule_error:
+            if (youtube or (tiktok_jobs and self._zernio_tiktok())) and self.schedule_on_var.get() and self.schedule_error:
                 raise ValueError(self.schedule_error)
         except ValueError as exc:
             messagebox.showerror("Chưa upload được", str(exc), parent=self.window)
@@ -1896,7 +2008,27 @@ class UploadDialog:
         if x_jobs:
             assert self.x_client is not None
             summary += f"X: {len(x_jobs)} bài lên @{self.x_client.username} (đăng ngay, X không hẹn giờ)\n"
-        if tiktok_jobs:
+        if tiktok_jobs and isinstance(self.tiktok_client, ZernioTikTokClient):
+            draft_mode = self.tiktok_client.mode == zernio_upload.MODE_DRAFT
+            planned = (
+                [self.items[iid] for iid in tiktok_jobs if self.items[iid].publish_at]
+                if self.schedule_on_var.get() and not draft_mode else []
+            )
+            if draft_mode:
+                how = (
+                    "gửi NGAY vào hộp nháp app TikTok (không theo lịch: hẹn giờ trong app khi đăng); "
+                    "tối đa 5 nháp chờ / 24 giờ"
+                )
+            elif planned:
+                first = describe(datetime.fromisoformat(planned[0].publish_at), english)
+                last = describe(datetime.fromisoformat(planned[-1].publish_at), english)
+                how = f"lên lịch {first} → {last} ({self.tz_var.get()}); Zernio tự đăng đúng giờ, tắt máy cũng được"
+            else:
+                how = self.tiktok_client.describe()
+            summary += f"TikTok qua Zernio: {len(tiktok_jobs)} video lên {self.tiktok_client.display_name}, {how}\n"
+            if len(tiktok_jobs) > 15 and not planned:
+                summary += "  Lưu ý: TikTok cho tối đa 15 video / 24 giờ; phần vượt được Zernio giữ lại và tự đăng sau.\n"
+        elif tiktok_jobs:
             assert self.tiktok_client is not None
             summary += f"TikTok: {len(tiktok_jobs)} draft vào hộp thư của {self.tiktok_client.display_name}\n"
             open_id = self.tiktok_client.account.open_id if self.tiktok_client.account else ""
@@ -1922,6 +2054,15 @@ class UploadDialog:
             self.items[iid].x_status = "Đang chờ..."
             # The exact text is fixed now (the worker must not read Tk widgets).
             self.items[iid].x_text = self._x_text(self.items[iid])
+        # TikTok caption and time (Zernio) are fixed now too: the worker must not read Tk variables.
+        # Drafts go to the TikTok app inbox right away; the creator picks the time in the app.
+        schedule_on = self.schedule_on_var.get() and not (
+            isinstance(self.tiktok_client, ZernioTikTokClient) and self.tiktok_client.mode == zernio_upload.MODE_DRAFT
+        )
+        self._tiktok_plan = {
+            iid: (self._x_text(self.items[iid]), self.items[iid].publish_at if schedule_on else "")
+            for iid in tiktok_jobs
+        }
         for iid in tiktok_jobs:
             self.items[iid].tiktok_status = "Đang chờ..."
         for iid in jobs:
@@ -2054,7 +2195,17 @@ class UploadDialog:
             self.events.put(("row", (iid, {"tiktok_status": f"Bỏ qua: {problem}"})))
             return False
         try:
-            publish_id, status = self.tiktok_client.upload_draft(item.path, progress, self.cancel_event)
+            if isinstance(self.tiktok_client, ZernioTikTokClient):
+                caption, when = self._tiktok_plan.get(iid, (item.title, ""))
+                try:
+                    publish_id, status = self.tiktok_client.upload_draft(
+                        item.path, progress, self.cancel_event, caption=caption, scheduled_for=when,
+                    )
+                except ZernioStop as exc:
+                    # Bad key, daily cap...: the next videos would fail the same way.
+                    raise TikTokLimitError(str(exc)) from exc
+            else:
+                publish_id, status = self.tiktok_client.upload_draft(item.path, progress, self.cancel_event)
         except InterruptedError:
             self.events.put(("row", (iid, {"tiktok_status": "Đã dừng"})))
             raise
@@ -2067,7 +2218,14 @@ class UploadDialog:
             return False
         account = self.tiktok_client.account.open_id if self.tiktok_client.account else ""
         tiktok_upload.remember_draft(item.path, publish_id, account, status)
-        text = "Đã vào hộp thư TikTok" if status == "SEND_TO_USER_INBOX" else "Đã đăng" if status == "PUBLISH_COMPLETE" else "Đã gửi, TikTok đang xử lý"
+        if status == "SCHEDULED":
+            try:
+                when = describe(datetime.fromisoformat(item.publish_at), i18n.english())
+            except ValueError:
+                when = item.publish_at
+            text = f"Đã lên lịch {when}"
+        else:
+            text = "Đã vào hộp thư TikTok" if status == "SEND_TO_USER_INBOX" else "Đã đăng" if status == "PUBLISH_COMPLETE" else "Đã gửi, TikTok đang xử lý"
         self.events.put(("row", (iid, {"tiktok_status": text, "tiktok_publish_id": publish_id})))
         return True
 
@@ -2196,6 +2354,7 @@ class UploadDialog:
                         self.tiktok_account, self.tiktok_client = account, client
                         self._refresh_tiktok_accounts()
                         self.tiktok_status_var.set(f"Đã kết nối TikTok: {client.display_name}")
+                        self._schedule_soon()
                 elif kind == "tiktok_error":
                     self._connecting.discard("tiktok")
                     account, error = payload
