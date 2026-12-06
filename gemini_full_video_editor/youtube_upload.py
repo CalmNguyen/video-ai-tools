@@ -167,6 +167,9 @@ class UploadItem:
     # TikTok: id of the draft sent to the TikTok inbox.
     tiktok_publish_id: str = ""
     tiktok_status: str = "-"
+    # Facebook Page (through Zernio): id of the Zernio post once sent.
+    fb_post_id: str = ""
+    fb_status: str = "-"
 
 
 @dataclass(frozen=True)

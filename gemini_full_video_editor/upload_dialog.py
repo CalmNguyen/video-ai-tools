@@ -56,8 +56,9 @@ from .youtube_upload import (
     studio_url,
     sync_account,
 )
-from . import sidecar_meta, tiktok_upload, x_upload, zernio_upload
+from . import facebook_zernio, sidecar_meta, tiktok_upload, x_upload, zernio_upload
 from .zernio_upload import ZernioAccount, ZernioStop, ZernioTikTokClient
+from .media_utils import probe_media
 from .metadata_export import to_json, to_text, video_record
 from .tiktok_upload import PENDING_LIMIT as TIKTOK_PENDING_LIMIT
 from .tiktok_upload import TIKTOK_GUIDE, TikTokAccount, TikTokClient, TikTokLimitError
@@ -110,10 +111,20 @@ def open_upload_dialog(parent: tk.Misc, items: Sequence[UploadItem], source: str
     UploadDialog(tk.Toplevel(parent), list(items), source)
 
 
+FB_KIND_AUTO = "auto"
+FB_KIND_REEL = "reel"
+FB_KIND_FEED = "feed"
+FB_KIND_LABELS = {
+    FB_KIND_AUTO: "Tự động: video dọc 3–90 giây = Reel, còn lại = video thường",
+    FB_KIND_REEL: "Luôn đăng Reel",
+    FB_KIND_FEED: "Luôn đăng video thường (bảng tin)",
+}
+
+
 class UploadDialog:
     def __init__(self, window: tk.Toplevel, items: list[UploadItem], source: str):
         self.window = window
-        self.window.title(f"Upload YouTube / X / TikTok{' - ' + source if source else ''}")
+        self.window.title(f"Upload YouTube / X / TikTok / Facebook{' - ' + source if source else ''}")
         self.window.geometry("1240x940")
         self.window.minsize(1000, 760)
         self.window.transient(window.master)
@@ -183,6 +194,17 @@ class UploadDialog:
         self.tiktok_account_var = tk.StringVar()
         self.tiktok_status_var = tk.StringVar(value="Chưa đăng nhập TikTok")
         self._saved_tiktok_account = ""
+        # Facebook Page through Zernio (same API key as TikTok via Zernio).
+        self.fb_on_var = tk.BooleanVar(value=False)
+        self.fb_pages: list[facebook_zernio.FacebookPage] = facebook_zernio.load_pages()
+        self.fb_page_var = tk.StringVar()
+        self.fb_kind_var = tk.StringVar(value=FB_KIND_LABELS[FB_KIND_AUTO])
+        self.fb_status_var = tk.StringVar(value="")
+        self._saved_fb_page = ""
+        # iid -> (caption, scheduled time) fixed when Upload is pressed.
+        self._fb_plan: dict[str, tuple[str, str]] = {}
+        self._fb_run_page: facebook_zernio.FacebookPage | None = None
+        self._fb_run_kind = FB_KIND_AUTO
         # Platforms whose account is connecting right now ("youtube", "x", "tiktok").
         self._connecting: set[str] = set()
         self.status_var = tk.StringVar(value="Kiểm tra danh sách, sửa nếu cần, rồi bấm Upload.")
@@ -207,6 +229,10 @@ class UploadDialog:
             if draft:
                 item.tiktok_publish_id = str(draft.get("publish_id", ""))
                 item.tiktok_status = f"Đã gửi draft trước đó ({draft.get('sent_at', '')[:10]})"
+            fb_post = facebook_zernio.last_post(item.path)
+            if fb_post:
+                item.fb_post_id = str(fb_post.get("post_id", ""))
+                item.fb_status = f"Đã đăng trước đó ({str(fb_post.get('sent_at', ''))[:10]})"
             if not self._pending(item):
                 # Already on every chosen platform: unticked so it is not posted twice by accident.
                 item.selected = False
@@ -225,6 +251,7 @@ class UploadDialog:
         self.window.after(200, self._load_accounts)
         self.window.after(300, self._load_x_accounts)
         self.window.after(400, self._load_tiktok_accounts)
+        self.window.after(450, self._fill_fb_pages)
 
     # ---------- UI ----------
     def _build_ui(self) -> None:
@@ -246,10 +273,11 @@ class UploadDialog:
             ),
             padding=6,
         )
-        account.grid(row=0, column=0, rowspan=2, sticky="nsew")
+        account.grid(row=0, column=0, rowspan=3, sticky="nsew")
         account.columnconfigure(1, weight=1)
         self._build_x_account(top)
         self._build_tiktok_account(top)
+        self._build_fb_account(top)
         ttk.Label(account, text="Tài khoản").grid(row=0, column=0, sticky="w", padx=(0, 6))
         self.account_combo = ttk.Combobox(account, textvariable=self.account_var, state="readonly")
         self.account_combo.grid(row=0, column=1, sticky="ew")
@@ -315,7 +343,7 @@ class UploadDialog:
         line = ttk.Frame(plan)
         line.pack(fill="x")
         ttk.Checkbutton(
-            line, text="Lên lịch (YouTube: Riêng tư rồi tự công khai; TikTok qua Zernio: tự đăng đúng giờ)",
+            line, text="Lên lịch (YouTube: Riêng tư rồi tự công khai; TikTok qua Zernio, Facebook: tự đăng đúng giờ)",
             variable=self.schedule_on_var
         ).pack(side="left")
         ttk.Label(line, text="Bắt đầu từ ngày").pack(side="left", padx=(12, 4))
@@ -348,7 +376,7 @@ class UploadDialog:
         left.columnconfigure(0, weight=1)
         left.rowconfigure(0, weight=1)
         self.tree = ttk.Treeview(
-            left, columns=("up", "file", "title", "schedule", "size", "status", "x", "tiktok"), show="headings", selectmode="extended"
+            left, columns=("up", "file", "title", "schedule", "size", "status", "x", "tiktok", "fb"), show="headings", selectmode="extended"
         )
         for column, title, width in (
             ("up", "Up", 40),
@@ -359,9 +387,10 @@ class UploadDialog:
             ("status", "YouTube", 160),
             ("x", "X", 130),
             ("tiktok", "TikTok", 130),
+            ("fb", "Facebook", 130),
         ):
             self.tree.heading(column, text=title)
-            self.tree.column(column, width=width, stretch=column in {"title", "status", "x", "tiktok"}, anchor="center" if column == "up" else "w")
+            self.tree.column(column, width=width, stretch=column in {"title", "status", "x", "tiktok", "fb"}, anchor="center" if column == "up" else "w")
         self.tree.grid(row=0, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(left, orient="vertical", command=self.tree.yview)
         scroll.grid(row=0, column=1, sticky="ns")
@@ -533,6 +562,10 @@ class UploadDialog:
         self._saved_x_account = str(data.get("last_x_account", ""))
         self.tiktok_on_var.set(bool(data.get("tiktok_on", False)))
         self._saved_tiktok_account = str(data.get("last_tiktok_account", ""))
+        self.fb_on_var.set(bool(data.get("fb_on", False)))
+        self._saved_fb_page = str(data.get("last_fb_page", ""))
+        if data.get("fb_kind") in FB_KIND_LABELS:
+            self.fb_kind_var.set(FB_KIND_LABELS[str(data["fb_kind"])])
         self.schedule_on_var.set(bool(data.get("schedule_on", False)))
         self.times_var.set(str(data.get("schedule_times", "")) or "21:00")
         if data.get("schedule_tz") in TIMEZONES:
@@ -564,6 +597,9 @@ class UploadDialog:
                 "last_x_account": self.x_account.user_id if self.x_account else self._saved_x_account,
                 "tiktok_on": self.tiktok_on_var.get(),
                 "last_tiktok_account": self.tiktok_account.open_id if self.tiktok_account else self._saved_tiktok_account,
+                "fb_on": self.fb_on_var.get(),
+                "last_fb_page": self._fb_page().key if self._fb_page() else self._saved_fb_page,
+                "fb_kind": self._key(FB_KIND_LABELS, self.fb_kind_var.get(), FB_KIND_AUTO),
                 "schedule_on": self.schedule_on_var.get(),
                 "schedule_times": self.times_var.get().strip(),
                 "schedule_tz": self.tz_var.get(),
@@ -1064,6 +1100,82 @@ class UploadDialog:
             wraplength=420,
         ).grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
 
+    def _build_fb_account(self, top: ttk.Frame) -> None:
+        box = ttk.LabelFrame(
+            top,
+            labelwidget=ttk.Checkbutton(
+                top, text="Đăng Facebook Fanpage (qua Zernio)", variable=self.fb_on_var, command=self._on_platforms_changed
+            ),
+            padding=6,
+        )
+        box.grid(row=2, column=1, sticky="nsew", padx=(6, 0), pady=(6, 0))
+        box.columnconfigure(1, weight=1)
+        ttk.Label(box, text="Fanpage").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self.fb_combo = ttk.Combobox(box, textvariable=self.fb_page_var, state="readonly")
+        self.fb_combo.grid(row=0, column=1, sticky="ew")
+        ttk.Button(box, text="Tải fanpage", command=self._load_fb_pages).grid(row=0, column=2, padx=(6, 0))
+        ttk.Label(box, text="Đăng dạng").grid(row=1, column=0, sticky="w", padx=(0, 6), pady=(4, 0))
+        ttk.Combobox(box, textvariable=self.fb_kind_var, values=list(FB_KIND_LABELS.values()), state="readonly").grid(
+            row=1, column=1, columnspan=2, sticky="ew", pady=(4, 0)
+        )
+        ttk.Label(box, textvariable=self.fb_status_var, font=("Segoe UI", 10, "bold")).grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(4, 0)
+        )
+        ttk.Label(
+            box,
+            text="Caption = title + description. Theo lịch ở dưới, Zernio tự đăng đúng giờ. "
+            "Reel: video dọc 3–90 giây, tối đa 30 Reel / 24 giờ mỗi trang. Kết nối Facebook trên zernio.com "
+            "(dùng chung Zernio key với TikTok), rồi bấm 'Tải fanpage'.",
+            foreground="#666",
+            wraplength=420,
+        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
+
+    def _fb_page(self) -> facebook_zernio.FacebookPage | None:
+        return next((p for p in self.fb_pages if p.label() == self.fb_page_var.get()), None)
+
+    def _fill_fb_pages(self) -> None:
+        labels = [p.label() for p in self.fb_pages]
+        self.fb_combo.configure(values=labels)
+        current = self._fb_page()
+        wanted = current.key if current else self._saved_fb_page
+        self.fb_page_var.set(next((p.label() for p in self.fb_pages if p.key == wanted), labels[0] if labels else ""))
+        self.fb_status_var.set(
+            f"{len(self.fb_pages)} fanpage qua Zernio" if self.fb_pages
+            else "Chưa có fanpage: kết nối Facebook trên zernio.com rồi bấm 'Tải fanpage'"
+        )
+
+    def _load_fb_pages(self) -> None:
+        key = str(zernio_upload.load_settings().get("api_key", "")).strip()
+        if not key:
+            key = (simpledialog.askstring("Zernio API key", "Dán Zernio API key (zernio.com → API keys):", parent=self.window) or "").strip()
+            if not key:
+                return
+            zernio_upload.save_settings({**zernio_upload.load_settings(), "api_key": key})
+        self.fb_status_var.set("Đang tải fanpage từ Zernio...")
+
+        def work() -> None:
+            try:
+                pages = facebook_zernio.facebook_pages(zernio_upload.ZernioApi(key))
+            except Exception as exc:  # noqa: BLE001
+                self.events.put(("status", f"Facebook: {exc}"))
+                self.window.after(0, lambda: self.fb_status_var.set("Lỗi tải fanpage (xem dòng trạng thái)"))
+                return
+            facebook_zernio.save_pages(pages)
+
+            def done() -> None:
+                self.fb_pages = pages
+                self._fill_fb_pages()
+                if not pages:
+                    webbrowser.open("https://zernio.com/dashboard")
+                    self.fb_status_var.set("Chưa có Facebook trên Zernio: Connect account → Facebook, chọn fanpage, rồi bấm lại")
+
+            self.window.after(0, done)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _fb_caption(self, item: UploadItem) -> str:
+        return "\n\n".join(part for part in (item.title.strip(), item.description.strip()) if part)
+
     def _tiktok_settings(self) -> None:
         window = tk.Toplevel(self.window)
         window.title("Cài đặt TikTok")
@@ -1312,6 +1424,7 @@ class UploadDialog:
             (self.youtube_on_var.get() and not item.video_id)
             or (self.x_on_var.get() and not item.x_post_id)
             or (self.tiktok_on_var.get() and not item.tiktok_publish_id)
+            or (self.fb_on_var.get() and not item.fb_post_id)
         )
 
     def _on_platforms_changed(self) -> None:
@@ -1389,24 +1502,31 @@ class UploadDialog:
         """TikTok ticked with a Zernio account: posts can be scheduled like YouTube."""
         return bool(self.tiktok_on_var.get()) and isinstance(self.tiktok_account, ZernioAccount)
 
+    def _zernio_scheduled(self) -> bool:
+        """A platform Zernio posts on time is ticked (TikTok via Zernio, Facebook)."""
+        return self._zernio_tiktok() or bool(self.fb_on_var.get())
+
+    def _zernio_missing(self, item: UploadItem) -> bool:
+        return (self._zernio_tiktok() and not item.tiktok_publish_id) or (bool(self.fb_on_var.get()) and not item.fb_post_id)
+
     def _recompute_schedule(self) -> None:
         """Give every ticked video the next slot, in list order."""
         self._schedule_job = None
-        if self.youtube_on_var.get() or not self._zernio_tiktok():
+        if self.youtube_on_var.get() or not self._zernio_scheduled():
             ticked = [
                 iid for iid in self.tree.get_children() if self.items[iid].selected and not self.items[iid].video_id
             ]
         else:
-            # TikTok through Zernio only: every ticked video not yet sent to TikTok gets a slot.
+            # Zernio platforms only: every ticked video not yet sent there gets a slot.
             ticked = [
                 iid for iid in self.tree.get_children()
-                if self.items[iid].selected and not self.items[iid].tiktok_publish_id
+                if self.items[iid].selected and self._zernio_missing(self.items[iid])
             ]
         for iid, item in self.items.items():
             if not item.video_id or iid in ticked:
                 item.publish_at = ""
         self.schedule_error = ""
-        if self.schedule_on_var.get() and (self.youtube_on_var.get() or self._zernio_tiktok()) and ticked:
+        if self.schedule_on_var.get() and (self.youtube_on_var.get() or self._zernio_scheduled()) and ticked:
             try:
                 days = self._days()
                 if not days:
@@ -1468,6 +1588,7 @@ class UploadDialog:
                 item.status,
                 item.x_status,
                 item.tiktok_status,
+                item.fb_status,
             ),
         )
 
@@ -1505,6 +1626,7 @@ class UploadDialog:
                 ("YouTube", self.youtube_on_var.get(), item.video_id),
                 ("X", self.x_on_var.get(), item.x_post_id),
                 ("TikTok", self.tiktok_on_var.get(), item.tiktok_publish_id),
+                ("Facebook", self.fb_on_var.get(), item.fb_post_id),
             )
             if on and posted
         ]
@@ -1539,6 +1661,9 @@ class UploadDialog:
             if self.tiktok_on_var.get() and item.tiktok_publish_id:
                 item.tiktok_publish_id = ""
                 item.tiktok_status = "Sẽ gửi lại"
+            if self.fb_on_var.get() and item.fb_post_id:
+                item.fb_post_id = ""
+                item.fb_status = "Sẽ đăng lại"
         return list(iids)
 
     def _on_click(self, event: tk.Event) -> None:
@@ -1956,12 +2081,15 @@ class UploadDialog:
         youtube = [iid for iid in jobs if self.youtube_on_var.get() and not self.items[iid].video_id]
         x_jobs = [iid for iid in jobs if self.x_on_var.get() and not self.items[iid].x_post_id]
         tiktok_jobs = [iid for iid in jobs if self.tiktok_on_var.get() and not self.items[iid].tiktok_publish_id]
+        fb_jobs = [iid for iid in jobs if self.fb_on_var.get() and not self.items[iid].fb_post_id]
         try:
-            if not (self.youtube_on_var.get() or self.x_on_var.get() or self.tiktok_on_var.get()):
-                raise ValueError("Tick ít nhất một nền tảng: YouTube, X hoặc TikTok.")
+            if not (self.youtube_on_var.get() or self.x_on_var.get() or self.tiktok_on_var.get() or self.fb_on_var.get()):
+                raise ValueError("Tick ít nhất một nền tảng: YouTube, X, TikTok hoặc Facebook.")
             if not jobs:
                 raise ValueError("Chưa tick video nào.")
-            if not (youtube or x_jobs or tiktok_jobs):
+            if fb_jobs and self._fb_page() is None:
+                raise ValueError("Chọn fanpage Facebook (bấm 'Tải fanpage' trong khung Facebook).")
+            if not (youtube or x_jobs or tiktok_jobs or fb_jobs):
                 raise ValueError("Các video đã tick đều đã đăng trên nền tảng đã chọn.")
             if youtube and (self.uploader is None or self.uploader.service is None):
                 raise ValueError("Chọn tài khoản (hoặc Thêm tài khoản...) và chờ kết nối xong.")
@@ -1985,7 +2113,7 @@ class UploadDialog:
             options = self._options()
             # Slots are taken again now, so none of them has slipped into the past.
             self._recompute_schedule()
-            if (youtube or (tiktok_jobs and self._zernio_tiktok())) and self.schedule_on_var.get() and self.schedule_error:
+            if (youtube or (tiktok_jobs and self._zernio_tiktok()) or fb_jobs) and self.schedule_on_var.get() and self.schedule_error:
                 raise ValueError(self.schedule_error)
         except ValueError as exc:
             messagebox.showerror("Chưa upload được", str(exc), parent=self.window)
@@ -2040,6 +2168,22 @@ class UploadDialog:
                     "Phần vượt có thể bị từ chối: đăng/xóa bớt draft trong app rồi gửi tiếp.\n"
                 )
 
+        if fb_jobs:
+            page = self._fb_page()
+            assert page is not None
+            planned = [self.items[iid] for iid in fb_jobs if self.items[iid].publish_at] if self.schedule_on_var.get() else []
+            if planned:
+                first = describe(datetime.fromisoformat(planned[0].publish_at), english)
+                last = describe(datetime.fromisoformat(planned[-1].publish_at), english)
+                how = f"lên lịch {first} → {last} ({self.tz_var.get()}); Zernio tự đăng đúng giờ, tắt máy cũng được"
+            else:
+                how = "đăng ngay"
+            kind = self.fb_kind_var.get()
+            summary += f"Facebook: {len(fb_jobs)} video lên trang \"{page.label()}\" ({kind}), {how}\n"
+            reels = len(fb_jobs) if self._key(FB_KIND_LABELS, kind, FB_KIND_AUTO) != FB_KIND_FEED else 0
+            if reels > 30 and not planned:
+                summary += "  Lưu ý: Facebook cho tối đa 30 Reel / 24 giờ mỗi trang.\n"
+
         def line(item: UploadItem) -> str:
             slot = describe(datetime.fromisoformat(item.publish_at), english) + " — " if item.publish_at else ""
             return f"  • {slot}{item.title[:60]}"
@@ -2065,18 +2209,35 @@ class UploadDialog:
         }
         for iid in tiktok_jobs:
             self.items[iid].tiktok_status = "Đang chờ..."
+        self._fb_plan = {
+            iid: (self._fb_caption(self.items[iid]), self.items[iid].publish_at if self.schedule_on_var.get() else "")
+            for iid in fb_jobs
+        }
+        self._fb_run_page = self._fb_page()
+        self._fb_run_kind = self._key(FB_KIND_LABELS, self.fb_kind_var.get(), FB_KIND_AUTO)
+        for iid in fb_jobs:
+            self.items[iid].fb_status = "Đang chờ..."
         for iid in jobs:
             self._refresh(iid)
-        self._run_worker(self._upload_job, jobs, options, set(youtube), set(x_jobs), set(tiktok_jobs))
+        self._run_worker(self._upload_job, jobs, options, set(youtube), set(x_jobs), set(tiktok_jobs), set(fb_jobs))
 
     def _upload_job(
-        self, jobs: list[str], options: UploadOptions, youtube: set[str], x_jobs: set[str], tiktok_jobs: set[str]
+        self, jobs: list[str], options: UploadOptions, youtube: set[str], x_jobs: set[str], tiktok_jobs: set[str],
+        fb_jobs: set[str] | None = None,
     ) -> None:
+        fb_jobs = fb_jobs or set()
         done = failed = 0
-        steps = len(youtube) + len(x_jobs) + len(tiktok_jobs)
+        steps = len(youtube) + len(x_jobs) + len(tiktok_jobs) + len(fb_jobs)
         step = 0
         youtube_stopped = ""
         tiktok_stopped = ""
+        fb_stopped = ""
+        fb_api = None
+        if fb_jobs:
+            try:
+                fb_api = zernio_upload.ZernioApi(str(zernio_upload.load_settings().get("api_key", "")), self._log)
+            except zernio_upload.ZernioStop as exc:
+                fb_stopped = str(exc)
         tried_projects = {self.client.client_id} if self.client else set()
         for iid in jobs:
             if self.cancel_event.is_set():
@@ -2119,6 +2280,23 @@ class UploadDialog:
                         # Pending limit / token: the next drafts would fail the same way; the rest goes on.
                         sent = False
                         tiktok_stopped = str(exc).splitlines()[-1]
+                    if sent:
+                        done += 1
+                    else:
+                        ok = False
+                        failed += 1
+            if iid in fb_jobs:
+                step += 1
+                if fb_stopped or fb_api is None:
+                    ok = False
+                    self.events.put(("row", (iid, {"fb_status": f"Bỏ qua: {fb_stopped}"})))
+                else:
+                    try:
+                        sent = self._post_facebook(fb_api, iid, item, step, steps)
+                    except zernio_upload.ZernioStop as exc:
+                        sent = False
+                        fb_stopped = str(exc).splitlines()[-1]
+                        self.events.put(("row", (iid, {"fb_status": f"Lỗi: {fb_stopped}"})))
                     if sent:
                         done += 1
                     else:
@@ -2227,6 +2405,55 @@ class UploadDialog:
         else:
             text = "Đã vào hộp thư TikTok" if status == "SEND_TO_USER_INBOX" else "Đã đăng" if status == "PUBLISH_COMPLETE" else "Đã gửi, TikTok đang xử lý"
         self.events.put(("row", (iid, {"tiktok_status": text, "tiktok_publish_id": publish_id})))
+        return True
+
+    def _post_facebook(self, api: Any, iid: str, item: UploadItem, step: int, steps: int) -> bool:
+        """Raises ZernioStop when the next posts would fail the same way (bad key, cap...)."""
+        page = self._fb_run_page
+        assert page is not None
+
+        def progress(value: float) -> None:
+            self.events.put(("row", (iid, {"fb_status": f"Đang gửi {value * 100:.0f}%"})))
+            self.events.put(("progress", ((step - 1) + value) / steps * 100))
+
+        caption, when = self._fb_plan.get(iid, (item.title, ""))
+        kind = facebook_zernio.KIND_VIDEO
+        try:
+            info = probe_media(item.path)
+            duration = info.duration
+            fits_reel = facebook_zernio.REEL_MIN_SECONDS <= duration <= facebook_zernio.REEL_MAX_SECONDS
+            if self._fb_run_kind == FB_KIND_REEL or (self._fb_run_kind == FB_KIND_AUTO and fits_reel and info.height > info.width):
+                kind = facebook_zernio.KIND_REEL
+        except Exception:  # noqa: BLE001
+            duration = None
+        post = facebook_zernio.FbPost(kind, [item.path], caption, title=item.title.strip()[:255], when=when)
+        problem = facebook_zernio.check(post, duration)
+        if problem:
+            self.events.put(("row", (iid, {"fb_status": f"Bỏ qua: {problem}"})))
+            return False
+        self._log(f"[{step}/{steps}] Đang gửi Facebook ({'Reel' if kind == facebook_zernio.KIND_REEL else 'video'}) {item.path.name}...")
+        try:
+            post.post_id, status, post.url = facebook_zernio.publish(api, page, post, progress, self.cancel_event)
+        except InterruptedError:
+            self.events.put(("row", (iid, {"fb_status": "Đã dừng"})))
+            raise
+        except zernio_upload.ZernioStop:
+            raise
+        except Exception as exc:
+            traceback.print_exc()
+            self.events.put(("row", (iid, {"fb_status": f"Lỗi: {exc}"})))
+            return False
+        post.status = status
+        facebook_zernio.remember(page, post)
+        label = "Reel" if kind == facebook_zernio.KIND_REEL else "Video"
+        if status == "scheduled":
+            try:
+                text = f"{label} lên lịch {describe(datetime.fromisoformat(when), i18n.english())}"
+            except ValueError:
+                text = f"{label} đã lên lịch"
+        else:
+            text = f"{label} đã đăng" if status == "published" else f"{label} đã gửi, đang xử lý"
+        self.events.put(("row", (iid, {"fb_status": text, "fb_post_id": post.post_id})))
         return True
 
     def _run_worker(self, target: Any, *args: Any) -> None:

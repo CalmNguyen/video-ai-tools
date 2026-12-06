@@ -19,7 +19,7 @@ BUILD = ROOT / "build"
 STAGE = BUILD / "stage"
 DIST = ROOT / "dist"
 NAME = "VideoAI"
-TOOL_SCRIPTS = sorted(p.stem for p in ROOT.glob("gemini_*.py")) + ["silence_trimmer"]
+TOOL_SCRIPTS = sorted(p.stem for p in ROOT.glob("gemini_*.py")) + ["silence_trimmer", "quick_render", "facebook_post"]
 # Pulled in by optional imports of the Google libraries, never used by the tools.
 EXCLUDES = ("numpy", "cv2", "PySide6", "PyQt5", "PyQt6", "matplotlib", "pandas", "torch", "scipy", "IPython")
 

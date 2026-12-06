@@ -61,6 +61,49 @@ dựng video, Sửa SRT bằng Gemini, Dịch nhiều file SRT, Video → SRT + 
 video thành video dài, Video dài → Short viết lại kịch bản, Thêm giọng từ SRT vào video, Cắt khoảng lặng MP3 + MP4, và Tải video.
 Mỗi tool mở trong một cửa sổ riêng.
 
+## Đăng Facebook Fanpage (Reel, video, ảnh, bài viết) qua Zernio
+
+Dùng chung Zernio API key với TikTok, không cần tạo app Facebook:
+
+**Trong cửa sổ Upload YouTube / X / TikTok** (Video → SRT + Title/Desc, Ghép video dài...): tick
+`Đăng Facebook Fanpage (qua Zernio)`, bấm `Tải fanpage`, chọn trang và kiểu đăng (tự động Reel cho
+video dọc 3–90 giây). Facebook dùng chung `Lên lịch đăng hàng loạt` với YouTube / TikTok, caption
+= title + description; cột `Facebook` trong danh sách hiện trạng thái từng video.
+
+Tool riêng `Đăng Facebook Fanpage` (launcher) dùng khi cần đăng ảnh, bài chữ, Story hoặc sửa caption từng bài:
+
+1. Trên [zernio.com](https://zernio.com/dashboard): Connect account → Facebook, đăng nhập, chọn
+   fanpage (bạn phải là Admin/Editor của trang).
+2. Mở tool `Đăng Facebook Fanpage`, bấm `Zernio key + tải fanpage...` → `Kết nối + tải fanpage`.
+3. `Thêm video...` (video dọc 3–90 giây tự thành **Reel**, còn lại là video thường), `Thêm ảnh`
+   (tối đa 20 ảnh một bài) hoặc `Bài chữ`. Caption tự lấy title + description có sẵn cạnh video
+   (file `_meta.json`, CSV, TXT như tool Upload YouTube); sửa caption, tiêu đề Reel, bình luận đầu
+   (ví dụ link web) ở khung bên phải. Đổi được loại bài: Reel / Video thường / Ảnh / Bài chữ / Story.
+4. `Đăng ngay tất cả`, hoặc `Lên lịch`: nhập giờ bắt đầu + số phút cách nhau → `Chia giờ...`
+   (sửa giờ từng bài được). Zernio giữ bài và tự đăng đúng giờ, tắt máy cũng được.
+5. `Cập nhật trạng thái` để xem bài đã lên chưa; nhấp đúp một dòng để mở bài trên Facebook.
+
+Giới hạn của Facebook: Reel 3–90 giây, tối đa 30 Reel / 24 giờ mỗi trang; Story video ≤ 60 giây.
+Bài đã gửi được ghi vào `facebook_post.history.json`; tool cảnh báo nếu một file đã từng đăng lên trang đó.
+
+## Render nhanh: che chữ, phụ đề, logo, thay âm thanh
+
+Dành cho video tải về (ví dụ phim Bilibili có phụ đề Trung in cứng) cần thay tiếng + phụ đề:
+
+1. `Thêm file...`: chọn một lúc nhiều video + audio mới (MP3) + SRT; file tự ghép theo tên
+   (`tap01.mp4` ↔ `tap01.mp3` / `tap01.vi.srt`). Không khớp tên thì chọn dòng, bấm `Gán audio` / `Gán SRT`.
+2. Trên khung hình: kéo chỗ trống để vẽ vùng che chữ Trung / watermark (vẽ bao nhiêu vùng cũng
+   được), kéo để di chuyển, kéo góc phải-dưới để đổi cỡ, chuột phải để xoá. Kiểu che: làm mờ,
+   khảm pixel hoặc màu đen.
+3. Kéo nhãn xanh `⇕ kéo phụ đề` để đặt phụ đề đúng chỗ; chỉnh font, cỡ, viền, nền hộp tối bên phải.
+4. `Chọn ảnh...` ở mục Logo rồi kéo logo trên khung hình (góc phải-dưới để đổi cỡ).
+5. Âm thanh: tick `Tắt âm thanh video gốc` để chỉ còn audio mới (bỏ tick để trộn với tiếng gốc).
+6. `Xem trước thật` render đúng 1 khung hình để kiểm tra, rồi `Render tất cả`.
+
+Bố cục lưu theo tỉ lệ khung hình nên dùng chung cho cả bộ phim (mọi tập, kể cả khác độ phân
+giải) và được nhớ cho lần mở sau. Render bằng GPU nếu máy có (NVIDIA / Intel / AMD), không có
+thì dùng CPU. Video ra nằm trong thư mục `rendered` cạnh video gốc (`<tên>_render.mp4`).
+
 ## Nhiều Gemini API key (Free / Paid) + tự chuyển khi hết quota
 
 Ô Gemini API key ở mọi tool (Video → SRT, Ghép video dài, Video dài → Short, Sửa SRT, Dịch SRT,

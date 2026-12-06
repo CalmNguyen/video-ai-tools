@@ -83,6 +83,16 @@ TOOLS = (
         ROOT / "silence_trimmer.py",
     ),
     (
+        "Render nhanh: che chữ, phụ đề, logo, thay âm thanh",
+        "Kéo vùng làm mờ che chữ cũ, kéo vị trí phụ đề SRT, gắn logo, tắt tiếng gốc + ghép audio mới; nhiều video cùng bố cục.",
+        ROOT / "quick_render.py",
+    ),
+    (
+        "Đăng Facebook Fanpage (qua Zernio)",
+        "Đăng Reel, video, ảnh, bài viết lên fanpage; đăng ngay hoặc lên lịch, Zernio tự đăng đúng giờ (tắt máy cũng được).",
+        ROOT / "facebook_post.py",
+    ),
+    (
         "Tải video (Bilibili, YouTube...)",
         "Tải video/audio bằng yt-dlp. Cần: pip install PySide6 yt-dlp.",
         ROOT / "download_bilibili" / "main.py",
